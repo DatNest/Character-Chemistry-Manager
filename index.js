@@ -580,6 +580,12 @@ function refreshChemistryIndicators() {
     if (typeof document === 'undefined') return;
     document.querySelectorAll('#chat .mes[mesid]').forEach(node => renderChemistryIndicator(node.getAttribute('mesid')));
 }
+function redrawChemistryMessage(index, message) {
+    // Non-streaming MESSAGE_RECEIVED can precede creation of the message DOM.
+    if (typeof document === 'undefined' || document.querySelector('#chat .mes[mesid="' + index + '"]')) {
+        updateMessageBlock(index, message);
+    }
+}
 function stripChemistryTag(message, parsed) {
     if (!parsed) return;
     message.mes = parsed.text;
@@ -615,7 +621,7 @@ function handleChemistryReply(messageId, type) {
         recordMessageState(message, initial, after, names);
         applyAutoSnapshot(after);
     }
-    if (parsed) updateMessageBlock(Number(messageId), message);
+    if (parsed) redrawChemistryMessage(Number(messageId), message);
     renderChemistryIndicator(messageId);
     // SillyTavern saves the completed message and swipe metadata after this event.
 }
@@ -628,7 +634,8 @@ function handleChemistrySwipe(messageId) {
         return;
     }
     const saved = messageSnapshot(message);
-    const parsed = saved || !settings.enabled || !settings.autoEnabled ? null : parseChemistryTag(message.mes);
+    const trackedMessage = message.swipe_info?.some(info => info?.extra?.[STATE_EXTRA]) || message.extra?.[STATE_EXTRA];
+    const parsed = saved || (!trackedMessage && (!settings.enabled || !settings.autoEnabled)) ? null : parseChemistryTag(message.mes);
     if (parsed) {
         const before = priorModes(chat, index), after = { ...before }, names = {};
         for (const a of autoAssignments()) {
@@ -638,8 +645,8 @@ function handleChemistrySwipe(messageId) {
             if (mode) after[a.characterId] = mode;
         }
         stripChemistryTag(message, parsed);
-        recordMessageState(message, before, after, names);
-        updateMessageBlock(index, message);
+        if (settings.enabled && settings.autoEnabled) recordMessageState(message, before, after, names);
+        redrawChemistryMessage(index, message);
         Promise.resolve(context.saveChat?.()).catch(error => console.warn('[Character Chemistry] Swipe save failed:', error));
     }
     if (settings.enabled && settings.autoEnabled && !chat.slice(index + 1).some(m => !m.is_user && !m.is_system)) {
@@ -930,7 +937,7 @@ function assignmentStatusText(assignment, character) {
     const count = assignment.enabled ? promptCount(character, assignment.mode) : 0;
     if (!assignment.enabled) return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · Off`;
     if (!settings.enabled) return `Включён · режим ${mode} · общий инжект отключён`;
-    if (!count) return `Включён · режим ${mode} · нет активных промптов`;
+    if (!count) return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · ${mode} · нет активных промптов`;
     return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · ${mode} · до ${count} промпт(ов) за ответ`;
 }
 

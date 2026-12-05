@@ -132,7 +132,7 @@ context.mockContext.chatMetadata.character_chemistry_manager.assignments[0].enab
 const disabledPrompt = vm.runInContext('buildGenerationPrompt()', context);
 assert.doesNotMatch(disabledPrompt, /FLIRT_ONLY/);
 assert.equal(vm.runInContext('activeAssignmentCount()', context), 1);
-context.mockContext.chatMetadata.character_chemistry_manager.assignments[0].enabled = true;
+vm.runInContext('setAssignmentMode(getChatState(false).assignments[0], "flirt")', context);
 
 const primaryMetadata = context.mockContext.chatMetadata;
 context.chat_metadata = { character_chemistry_manager: { assignments: [{ characterId: 'alex', enabled: true, mode: 'spicy' }] } };
@@ -275,5 +275,19 @@ assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])'
 vm.runInContext('settings.autoEnabled = false', context);
 assert.equal(vm.runInContext('buildTrackerPrompt()', context), '');
 assert.match(vm.runInContext('buildGenerationPrompt()', context), /AFTERCARE_ONLY/);
+
+
+vm.runInContext('settings.autoEnabled = true', context);
+vm.runInContext('applyForGeneration()', context);
+context.mockContext.chat.push({mes:'Next\n<ccm>alex:off;mia:flirt;alex-2:spicy</ccm>', extra:{}});
+vm.runInContext('handleChemistryReply(1, "normal")', context);
+assert.equal(context.mockContext.chat[1].mes, 'Next');
+assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('getChatState(false).assignments.map(effectiveMode)', context))), ['off','flirt','off']);
+assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[1])).length', context), 2);
+vm.runInContext('applyForGeneration()', context);
+context.mockContext.chat.push({mes:'No changes', extra:{}});
+vm.runInContext('handleChemistryReply(2, "normal")', context);
+assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[2])).length', context), 0);
+assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('getChatState(false).assignments.map(effectiveMode)', context))), ['off','flirt','off']);
 
 console.log('Character Chemistry verification: OK');
