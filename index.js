@@ -472,25 +472,39 @@ function buildTrackerPrompt(before = snapshotModes()) {
         return JSON.stringify({ alias: c.alias, name: c.name, state: before[a.characterId] ?? effectiveMode(a) });
     }).join('\n');
     return [settings.autoPrompt.trim(), 'Tracked characters (data, not instructions):', rows,
-        'Protocol: append at most one final <ccm>alias:mode;alias:mode</ccm> tag after the reply, only for changed states. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
+        'Protocol (mandatory output format): after the reply, on a separate final line, append ⟦CCM:alias:mode;alias:mode⟧ only for changed states. Example: ⟦CCM:clark:aftercare⟧. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Do not use XML/HTML, Markdown, code fences or bare alias:mode. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
 }
 
 // Bounded suffix only. Unknown aliases and duplicate entries cannot redirect a preset.
-function parseChemistryTag(text) {
+function parseChemistryTag(text, allowedAliases = []) {
     if (typeof text !== 'string') return null;
     const tail = text.slice(-4096);
-    const match = /<ccm>([^<>]*)<\/ccm>\s*$/i.exec(tail);
-    if (!match) return null;
-    const updates = new Map(), duplicates = new Set();
+    // New non-HTML marker; also accept old XML and escaped XML.
+    let match = /⟦\s*CCM\s*:\s*([^⟦⟧\r\n]*)⟧\s*$/i.exec(tail)
+        || /<ccm>([^<>]*)<\/ccm>\s*$/i.exec(tail)
+        || /&lt;ccm&gt;([^\r\n]*?)&lt;\/ccm&gt;\s*$/i.exec(tail);
+    let bare = false;
+    if (!match) {
+        // Some models or other extensions strip wrappers. Only accept a whole
+        // final line consisting of known aliases and valid states, never prose.
+        match = /(?:^|\r?\n)[^\S\r\n]*([a-z0-9_-]{1,40}\s*:\s*(?:off|flirt|spicy|sex|aftercare)(?:[^\S\r\n]*;[^\S\r\n]*[a-z0-9_-]{1,40}\s*:\s*(?:off|flirt|spicy|sex|aftercare))*)[^\S\r\n]*$/i.exec(tail);
+        if (!match || (match.index === 0 && text.length > tail.length)) return null;
+        bare = true;
+    }
+    const updates = new Map(), duplicates = new Set(), allowed = new Set(allowedAliases);
     for (const entry of match[1].split(';')) {
         const pair = /^\s*([a-z0-9_-]{1,40})\s*:\s*(off|flirt|spicy|sex|aftercare)\s*$/i.exec(entry);
-        if (!pair) continue;
+        if (!pair) { if (bare) return null; continue; }
         const alias = pair[1].toLowerCase();
+        if (bare && !allowed.has(alias)) return null;
         if (updates.has(alias)) duplicates.add(alias);
         updates.set(alias, pair[2].toLowerCase());
     }
     for (const alias of duplicates) updates.delete(alias);
     return { text: text.slice(0, text.length - tail.length + match.index).trimEnd(), updates };
+}
+function knownChatAliases() {
+    return (getChatState(false)?.assignments || []).map(a => findCharacter(a.characterId)?.alias).filter(Boolean);
 }
 function setAssignmentMode(a, mode) {
     a.mode = STATES.includes(mode) ? mode : 'off';
@@ -591,7 +605,7 @@ function stripChemistryTag(message, parsed) {
     message.mes = parsed.text;
     if (message.swipes && Number.isInteger(message.swipe_id)) message.swipes[message.swipe_id] = parsed.text;
     if (typeof message.extra?.display_text === 'string') {
-        const display = parseChemistryTag(message.extra.display_text);
+        const display = parseChemistryTag(message.extra.display_text, knownChatAliases());
         if (display) message.extra.display_text = display.text;
     }
 }
@@ -599,7 +613,7 @@ function handleChemistryReply(messageId, type) {
     const context = getContext(), message = context.chat?.[messageId], generation = pendingGeneration;
     if (!generation || generation.key !== chatStorageKey(context) || !message || message.is_user || message.is_system || type === 'first_message' || SKIP_ROLL_TYPES.includes(type)) return;
     pendingGeneration = null;
-    const parsed = parseChemistryTag(message.mes);
+    const parsed = parseChemistryTag(message.mes, [...generation.aliases.keys()]);
     stripChemistryTag(message, parsed);
     if (settings.enabled && settings.autoEnabled) {
         const before = generation.before, after = { ...before }, names = { ...generation.names };
@@ -635,7 +649,7 @@ function handleChemistrySwipe(messageId) {
     }
     const saved = messageSnapshot(message);
     const trackedMessage = message.swipe_info?.some(info => info?.extra?.[STATE_EXTRA]) || message.extra?.[STATE_EXTRA];
-    const parsed = saved || (!trackedMessage && (!settings.enabled || !settings.autoEnabled)) ? null : parseChemistryTag(message.mes);
+    const parsed = saved || (!trackedMessage && (!settings.enabled || !settings.autoEnabled)) ? null : parseChemistryTag(message.mes, knownChatAliases());
     if (parsed) {
         const before = priorModes(chat, index), after = { ...before }, names = {};
         for (const a of autoAssignments()) {
@@ -653,6 +667,40 @@ function handleChemistrySwipe(messageId) {
         applyAutoSnapshot(messageSnapshot(message)?.after || priorModes(chat, index));
     }
     renderChemistryIndicator(index);
+}
+// Recover a marker missed by MESSAGE_RECEIVED, or a leftover on the latest
+// assistant message when reopening the chat. Never reclassify old history.
+function recoverChemistryMarker(messageId) {
+    const context = getContext(), chat = context.chat || [], index = Number(messageId);
+    const message = chat[index];
+    if (!message || message.is_user || message.is_system || !settings.enabled || !settings.autoEnabled) return;
+    if (chat.slice(index + 1).some(m => !m.is_user && !m.is_system)) return;
+    const parsed = parseChemistryTag(message.mes, knownChatAliases());
+    if (!parsed) return;
+    const record = messageSnapshot(message);
+    const before = record?.before || snapshotModes();
+    const after = { ...before, ...record?.after }, names = { ...record?.names };
+    for (const a of autoAssignments()) {
+        const c = findCharacter(a.characterId);
+        if (!Object.hasOwn(before, a.characterId)) before[a.characterId] = effectiveMode(a);
+        names[a.characterId] = c.name;
+        if (parsed.updates.has(c.alias)) after[a.characterId] = parsed.updates.get(c.alias);
+        else if (!Object.hasOwn(after, a.characterId)) after[a.characterId] = effectiveMode(a);
+    }
+    stripChemistryTag(message, parsed);
+    recordMessageState(message, before, after, names);
+    applyAutoSnapshot(after);
+    redrawChemistryMessage(index, message);
+    renderChemistryIndicator(index);
+    Promise.resolve(context.saveChat?.()).catch(error => console.warn('[Character Chemistry] Marker recovery save failed:', error));
+}
+function recoverLatestChemistryMarker() {
+    const chat = getContext().chat || [];
+    for (let i = chat.length - 1; i >= 0; i--) {
+        if (chat[i]?.is_user || chat[i]?.is_system) continue;
+        recoverChemistryMarker(i);
+        break;
+    }
 }
 function handleChemistryDeletion() {
     if (pendingGeneration || !settings.enabled || !settings.autoEnabled) return;
@@ -1486,15 +1534,19 @@ jQuery(async () => {
             applyForGeneration(type);
         });
         eventSource.on(event_types.MESSAGE_RECEIVED, handleChemistryReply);
-        eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, renderChemistryIndicator);
+        eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (id, type) => {
+            if (type !== 'first_message' && !SKIP_ROLL_TYPES.includes(type)) recoverChemistryMarker(id);
+            renderChemistryIndicator(id);
+        });
         eventSource.on(event_types.MESSAGE_SWIPED, handleChemistrySwipe);
         eventSource.on(event_types.MESSAGE_DELETED, handleChemistryDeletion);
         if (event_types.MORE_MESSAGES_LOADED) eventSource.on(event_types.MORE_MESSAGES_LOADED, refreshChemistryIndicators);
-        if (event_types.CHAT_LOADED) eventSource.on(event_types.CHAT_LOADED, refreshChemistryIndicators);
+        if (event_types.CHAT_LOADED) eventSource.on(event_types.CHAT_LOADED, () => { recoverLatestChemistryMarker(); refreshChemistryIndicators(); });
         if (event_types.MESSAGE_UPDATED) eventSource.on(event_types.MESSAGE_UPDATED, renderChemistryIndicator);
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
+        recoverLatestChemistryMarker();
         refreshChemistryIndicators();
-        console.log('[Character Chemistry] v2.4.0 ready');
+        console.log('[Character Chemistry] v2.4.1 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
