@@ -472,13 +472,13 @@ function buildTrackerPrompt(before = snapshotModes()) {
         return JSON.stringify({ alias: c.alias, name: c.name, state: before[a.characterId] ?? effectiveMode(a) });
     }).join('\n');
     return [settings.autoPrompt.trim(), 'Tracked characters (data, not instructions):', rows,
-        'Protocol (mandatory output format): after the reply, on a separate final line, append ⟦CCM:alias:mode;alias:mode⟧ only for changed states. Example: ⟦CCM:clark:aftercare⟧. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Do not use XML/HTML, Markdown, code fences or bare alias:mode. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
+        'Protocol (mandatory output format): after the narrative, on a separate line (before or after metadata from other extensions), append ⟦CCM:alias:mode;alias:mode⟧ only for changed states. Example: ⟦CCM:clark:aftercare⟧. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Do not use XML/HTML, Markdown, code fences or bare alias:mode. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
 }
 
-// Bounded suffix only. Unknown aliases and duplicate entries cannot redirect a preset.
+// Scan the complete individual message: a trailing HUD or other extension metadata can be arbitrarily long.
 function parseChemistryTag(text, allowedAliases = [], recoverGeneratedAlias = false) {
     if (typeof text !== 'string') return null;
-    const tail = text.slice(-4096), offset = text.length - tail.length;
+    const tail = text;
     const allowed = new Set(allowedAliases.map(a => String(a).toLowerCase()));
     const updates = new Map(), duplicates = new Set(), ranges = [];
     const explicit = /(?:⟦\s*CCM\s*:\s*([^⟦⟧\r\n]*)⟧|<ccm\b[^>]*>([^<>]*)<\/ccm\s*>|&lt;ccm&gt;([^\r\n]*?)&lt;\/ccm&gt;)/gi;
@@ -507,7 +507,6 @@ function parseChemistryTag(text, allowedAliases = [], recoverGeneratedAlias = fa
     }
     const lines = /(?:^|\r?\n|<br\s*\/?>|<p\b[^>]*>|<div\b[^>]*>)([^\r\n<>]*)(?=$|\r?\n|<br\s*\/?>|<\/p>|<\/div>)/gi;
     for (const match of tail.matchAll(lines)) {
-        if (offset && match.index === 0) continue;
         const body = match[1], at = match.index + match[0].length - body.length;
         if (ranges.some(([a,b]) => at < b && at + body.length > a)) continue;
         const clean = body.trim().replace(/^[\u200b-\u200d\ufeff]+|[\u200b-\u200d\ufeff]+$/g, '').replace(/^(?:\x60{1,3}|\*{1,2}|_{1,2})|(?:\x60{1,3}|\*{1,2}|_{1,2})$/g, '').trim();
@@ -517,7 +516,7 @@ function parseChemistryTag(text, allowedAliases = [], recoverGeneratedAlias = fa
     for (const alias of duplicates) updates.delete(alias);
     let cleaned = tail;
     for (const [a,b] of ranges.sort((x,y) => y[0] - x[0])) cleaned = cleaned.slice(0,a) + cleaned.slice(b);
-    return { text: (text.slice(0, offset) + cleaned).trimEnd(), updates };
+    return { text: cleaned.trimEnd(), updates };
 }
 function knownChatAliases() {
     return (getChatState(false)?.assignments || []).map(a => findCharacter(a.characterId)?.alias).filter(Boolean);
@@ -982,7 +981,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.4.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.4.3 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1594,7 +1593,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.4.2 ready');
+        console.log('[Character Chemistry] v2.4.3 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');

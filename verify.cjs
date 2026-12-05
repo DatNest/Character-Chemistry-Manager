@@ -187,7 +187,7 @@ assert.equal(vm.runInContext(`uniqueImportedName('Alex')`, context), 'Alex (им
 assert.equal(vm.runInContext(`safeFilePart('A/B:*?')`, context), 'A-B-');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
-assert.equal(manifest.version, '2.4.2');
+assert.equal(manifest.version, '2.4.3');
 assert.equal(manifest.auto_update, false);
 
 assert.match(source, /character-chemistry-profile/);
@@ -327,4 +327,23 @@ context.mockContext.chat.push({mes:'Unknown\nchar-2:aftercare',extra:{}});
 vm.runInContext('recoverLatestChemistryMarker()', context);
 assert.equal(context.mockContext.chat[8].mes, 'Unknown');
 assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[1])', context), 'off');
-console.log('Character Chemistry verification: OK');
+
+ // Regression: a long HUD JSON block following a correctly formed CCM tag.
+ const longHud = '[HUD]\n' + String.fromCharCode(96).repeat(3) + 'json\n' + JSON.stringify({hud:'x'.repeat(25000)}) + '\n' + String.fromCharCode(96).repeat(3);
+ const thought = '⟦MAWS_THOUGHT:MAWS_CHAT_CHARACTER|SCENE|Двадцать пять минут⟧';
+ const score = '<!-- [LOVE_SCORE:8.7] -->';
+ const longPost = 'Пост.\n' + thought + '\n<ccm>char-2:aftercare</ccm>\n' + score + '\n\n' + longHud;
+ context.longPost = longPost;
+ const parsedLong = vm.runInContext('parseChemistryTag(longPost, ["char-2"], true)', context);
+ assert.equal(parsedLong.updates.get('char-2'), 'aftercare');
+ assert.equal(parsedLong.text, longPost.replace('<ccm>char-2:aftercare</ccm>', ''));
+ context.mockContext.chatId = 'hud-regression';
+ context.mockContext.chatMetadata = {character_chemistry_manager:{assignments:[{characterId:'alex',auto:true,enabled:false,mode:'off'}]}};
+ vm.runInContext('findCharacter("alex").alias = "char-2"', context);
+ context.mockContext.chat = [{mes:longPost,extra:{},swipe_id:0,swipes:[longPost],swipe_info:[{extra:{}}]}];
+ vm.runInContext('recoverLatestChemistryMarker()', context);
+ assert.equal(context.mockContext.chat[0].mes, parsedLong.text);
+ assert.equal(context.mockContext.chat[0].swipes[0], parsedLong.text);
+ assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'aftercare');
+ assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[0]))[0].mode', context), 'aftercare');
+ console.log('Character Chemistry verification: OK');
