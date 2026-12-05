@@ -187,7 +187,7 @@ assert.equal(vm.runInContext(`uniqueImportedName('Alex')`, context), 'Alex (им
 assert.equal(vm.runInContext(`safeFilePart('A/B:*?')`, context), 'A-B-');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
-assert.equal(manifest.version, '2.4.1');
+assert.equal(manifest.version, '2.4.2');
 assert.equal(manifest.auto_update, false);
 
 assert.match(source, /character-chemistry-profile/);
@@ -307,4 +307,24 @@ context.mockContext.chat.push({mes:'Recovered\n⟦CCM:alex:off;mia:off⟧',extra
 vm.runInContext('recoverLatestChemistryMarker()', context);
 assert.equal(context.mockContext.chat[4].mes, 'Recovered');
 assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[4])).length', context), 2);
+
+assert.equal(vm.runInContext('parseChemistryTag("Post\\nchar-2:aftercare", ["alex"], true).text', context), 'Post');
+assert.equal(vm.runInContext('parseChemistryTag("Post\\nchar-2:aftercare\\n⟦MAWS_THOUGHT:ID|SCENE|text⟧", ["char-2"]).text', context), 'Post\n\n⟦MAWS_THOUGHT:ID|SCENE|text⟧');
+assert.equal(vm.runInContext('parseChemistryTag("Post<br>char-2:aftercare</p>", ["char-2"]).updates.get("char-2")', context), 'aftercare');
+assert.equal(vm.runInContext('parseChemistryTag("Post\\n**alex:\\u2007aftercare**\\n", ["alex"]).text', context), 'Post');
+assert.equal(vm.runInContext('parseChemistryTag("I mentioned char-2:aftercare in prose", ["char-2"], true)', context), null);
+context.mockContext.chat.push({mes:'Old post\nalex:aftercare',extra:{}}, {mes:'Latest',extra:{}});
+vm.runInContext('recoverChemistryMarker(5)', context);
+assert.equal(context.mockContext.chat[5].mes, 'Old post');
+assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[5]))[0].mode', context), 'aftercare');
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'off');
+context.mockContext.chat.push({mes:'Text',extra:{display_text:'Text<br>alex:aftercare'}});
+vm.runInContext('recoverLatestChemistryMarker()', context);
+assert.equal(context.mockContext.chat[7].mes, 'Text');
+assert.doesNotMatch(context.mockContext.chat[7].extra.display_text, /alex:aftercare/);
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'aftercare');
+context.mockContext.chat.push({mes:'Unknown\nchar-2:aftercare',extra:{}});
+vm.runInContext('recoverLatestChemistryMarker()', context);
+assert.equal(context.mockContext.chat[8].mes, 'Unknown');
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[1])', context), 'off');
 console.log('Character Chemistry verification: OK');

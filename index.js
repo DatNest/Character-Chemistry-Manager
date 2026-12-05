@@ -476,32 +476,48 @@ function buildTrackerPrompt(before = snapshotModes()) {
 }
 
 // Bounded suffix only. Unknown aliases and duplicate entries cannot redirect a preset.
-function parseChemistryTag(text, allowedAliases = []) {
+function parseChemistryTag(text, allowedAliases = [], recoverGeneratedAlias = false) {
     if (typeof text !== 'string') return null;
-    const tail = text.slice(-4096);
-    // New non-HTML marker; also accept old XML and escaped XML.
-    let match = /⟦\s*CCM\s*:\s*([^⟦⟧\r\n]*)⟧\s*$/i.exec(tail)
-        || /<ccm>([^<>]*)<\/ccm>\s*$/i.exec(tail)
-        || /&lt;ccm&gt;([^\r\n]*?)&lt;\/ccm&gt;\s*$/i.exec(tail);
-    let bare = false;
-    if (!match) {
-        // Some models or other extensions strip wrappers. Only accept a whole
-        // final line consisting of known aliases and valid states, never prose.
-        match = /(?:^|\r?\n)[^\S\r\n]*([a-z0-9_-]{1,40}\s*:\s*(?:off|flirt|spicy|sex|aftercare)(?:[^\S\r\n]*;[^\S\r\n]*[a-z0-9_-]{1,40}\s*:\s*(?:off|flirt|spicy|sex|aftercare))*)[^\S\r\n]*$/i.exec(tail);
-        if (!match || (match.index === 0 && text.length > tail.length)) return null;
-        bare = true;
+    const tail = text.slice(-4096), offset = text.length - tail.length;
+    const allowed = new Set(allowedAliases.map(a => String(a).toLowerCase()));
+    const updates = new Map(), duplicates = new Set(), ranges = [];
+    const explicit = /(?:⟦\s*CCM\s*:\s*([^⟦⟧\r\n]*)⟧|<ccm\b[^>]*>([^<>]*)<\/ccm\s*>|&lt;ccm&gt;([^\r\n]*?)&lt;\/ccm&gt;)/gi;
+    const add = (payload, bare) => {
+        const entries = [];
+        for (const entry of payload.split(/[;；]/)) {
+            const pair = /^[\s\u200b-\u200d\ufeff]*([a-z0-9_-]{1,40})[\s\u200b-\u200d\ufeff]*[:：][\s\u200b-\u200d\ufeff]*(off|flirt|spicy|sex|aftercare)[\s\u200b-\u200d\ufeff]*$/i.exec(entry);
+            if (!pair) { if (bare) return false; continue; }
+            const alias = pair[1].toLowerCase();
+            if (bare && !allowed.has(alias) && !(recoverGeneratedAlias && /^char(?:-\d+)?$/.test(alias))) return false;
+            entries.push([alias, pair[2].toLowerCase()]);
+        }
+        if (!entries.length) return false;
+        for (const [alias, mode] of entries) {
+            if (updates.has(alias)) duplicates.add(alias);
+            updates.set(alias, mode);
+        }
+        return true;
+    };
+    for (const match of tail.matchAll(explicit)) {
+        const before = tail.slice(0, match.index), after = tail.slice(match.index + match[0].length);
+        const standalone = /(?:^|[\r\n]|<br\s*\/?>|<p\b[^>]*>|<div\b[^>]*>)[^\S\r\n]*$/i.test(before)
+            && /^[^\S\r\n]*(?:$|[\r\n]|<br\s*\/?>|<\/p>|<\/div>)/i.test(after);
+        if (!standalone && !/^[\s\u200b-\u200d\ufeff]*$/.test(after)) continue;
+        if (add(match[1] ?? match[2] ?? match[3], false)) ranges.push([match.index, match.index + match[0].length]);
     }
-    const updates = new Map(), duplicates = new Set(), allowed = new Set(allowedAliases);
-    for (const entry of match[1].split(';')) {
-        const pair = /^\s*([a-z0-9_-]{1,40})\s*:\s*(off|flirt|spicy|sex|aftercare)\s*$/i.exec(entry);
-        if (!pair) { if (bare) return null; continue; }
-        const alias = pair[1].toLowerCase();
-        if (bare && !allowed.has(alias)) return null;
-        if (updates.has(alias)) duplicates.add(alias);
-        updates.set(alias, pair[2].toLowerCase());
+    const lines = /(?:^|\r?\n|<br\s*\/?>|<p\b[^>]*>|<div\b[^>]*>)([^\r\n<>]*)(?=$|\r?\n|<br\s*\/?>|<\/p>|<\/div>)/gi;
+    for (const match of tail.matchAll(lines)) {
+        if (offset && match.index === 0) continue;
+        const body = match[1], at = match.index + match[0].length - body.length;
+        if (ranges.some(([a,b]) => at < b && at + body.length > a)) continue;
+        const clean = body.trim().replace(/^[\u200b-\u200d\ufeff]+|[\u200b-\u200d\ufeff]+$/g, '').replace(/^(?:\x60{1,3}|\*{1,2}|_{1,2})|(?:\x60{1,3}|\*{1,2}|_{1,2})$/g, '').trim();
+        if (add(clean, true)) ranges.push([at, at + body.length]);
     }
+    if (!ranges.length) return null;
     for (const alias of duplicates) updates.delete(alias);
-    return { text: text.slice(0, text.length - tail.length + match.index).trimEnd(), updates };
+    let cleaned = tail;
+    for (const [a,b] of ranges.sort((x,y) => y[0] - x[0])) cleaned = cleaned.slice(0,a) + cleaned.slice(b);
+    return { text: (text.slice(0, offset) + cleaned).trimEnd(), updates };
 }
 function knownChatAliases() {
     return (getChatState(false)?.assignments || []).map(a => findCharacter(a.characterId)?.alias).filter(Boolean);
@@ -549,9 +565,9 @@ function priorModes(chat, index) {
     const old = messageSnapshot(chat[index])?.before || {};
     return Object.fromEntries(Object.keys(current).map(id => [id, old[id] ?? previous[id] ?? 'off']));
 }
-function recordMessageState(message, before, after, names) {
+function recordMessageState(message, before, after, names, reported = {}) {
     const index = Number(message.swipe_id ?? 0);
-    const record = { swipe: index, before: { ...before }, after: { ...after }, names: { ...names } };
+    const record = { swipe: index, before: { ...before }, after: { ...after }, names: { ...names }, reported: { ...reported } };
     message.extra ??= {};
     message.extra[STATE_EXTRA] = record;
     if (message.swipe_info?.[index]) {
@@ -562,7 +578,7 @@ function recordMessageState(message, before, after, names) {
 function chemistryIndicatorItems(record) {
     if (!record) return [];
     return Object.entries(record.after).flatMap(([id, mode]) => {
-        if (!STATES.includes(mode) || mode === record.before[id]) return [];
+        if (!STATES.includes(mode) || (mode === record.before[id] && record.reported?.[id] !== mode)) return [];
         return [{ name: record.names?.[id] || findCharacter(id)?.name || id, mode }];
     });
 }
@@ -600,12 +616,25 @@ function redrawChemistryMessage(index, message) {
         updateMessageBlock(index, message);
     }
 }
+function readChemistryMarker(message, aliases = knownChatAliases()) {
+    const raw = parseChemistryTag(message.mes, aliases, true);
+    const display = parseChemistryTag(message.extra?.display_text, aliases, true);
+    if (!raw && !display) return null;
+    return { text: raw?.text ?? message.mes, updates: raw?.updates ?? display.updates, display };
+}
+function reportMarker(parsed, aliases) {
+    if (!parsed) return;
+    const known = new Set(aliases);
+    const unknown = [...parsed.updates.keys()].filter(a => !known.has(a));
+    if (unknown.length) console.warn('[Character Chemistry] Unknown or locked alias:', unknown, 'Auto aliases:', [...known]);
+    else console.debug('[Character Chemistry] Marker received:', [...parsed.updates.entries()]);
+}
 function stripChemistryTag(message, parsed) {
     if (!parsed) return;
     message.mes = parsed.text;
     if (message.swipes && Number.isInteger(message.swipe_id)) message.swipes[message.swipe_id] = parsed.text;
     if (typeof message.extra?.display_text === 'string') {
-        const display = parseChemistryTag(message.extra.display_text, knownChatAliases());
+        const display = parsed.display || parseChemistryTag(message.extra.display_text, knownChatAliases(), true);
         if (display) message.extra.display_text = display.text;
     }
 }
@@ -613,7 +642,8 @@ function handleChemistryReply(messageId, type) {
     const context = getContext(), message = context.chat?.[messageId], generation = pendingGeneration;
     if (!generation || generation.key !== chatStorageKey(context) || !message || message.is_user || message.is_system || type === 'first_message' || SKIP_ROLL_TYPES.includes(type)) return;
     pendingGeneration = null;
-    const parsed = parseChemistryTag(message.mes, [...generation.aliases.keys()]);
+    const parsed = readChemistryMarker(message, [...generation.aliases.keys()]);
+    reportMarker(parsed, [...generation.aliases.keys()]);
     stripChemistryTag(message, parsed);
     if (settings.enabled && settings.autoEnabled) {
         const before = generation.before, after = { ...before }, names = { ...generation.names };
@@ -649,9 +679,9 @@ function handleChemistrySwipe(messageId) {
     }
     const saved = messageSnapshot(message);
     const trackedMessage = message.swipe_info?.some(info => info?.extra?.[STATE_EXTRA]) || message.extra?.[STATE_EXTRA];
-    const parsed = saved || (!trackedMessage && (!settings.enabled || !settings.autoEnabled)) ? null : parseChemistryTag(message.mes, knownChatAliases());
+    const parsed = !trackedMessage && (!settings.enabled || !settings.autoEnabled) ? null : readChemistryMarker(message);
     if (parsed) {
-        const before = priorModes(chat, index), after = { ...before }, names = {};
+        const before = saved?.before || priorModes(chat, index), after = { ...before, ...saved?.after }, names = { ...saved?.names };
         for (const a of autoAssignments()) {
             const c = findCharacter(a.characterId);
             names[a.characterId] = c.name;
@@ -668,39 +698,56 @@ function handleChemistrySwipe(messageId) {
     }
     renderChemistryIndicator(index);
 }
-// Recover a marker missed by MESSAGE_RECEIVED, or a leftover on the latest
-// assistant message when reopening the chat. Never reclassify old history.
-function recoverChemistryMarker(messageId) {
-    const context = getContext(), chat = context.chat || [], index = Number(messageId);
-    const message = chat[index];
-    if (!message || message.is_user || message.is_system || !settings.enabled || !settings.autoEnabled) return;
-    if (chat.slice(index + 1).some(m => !m.is_user && !m.is_system)) return;
-    const parsed = parseChemistryTag(message.mes, knownChatAliases());
-    if (!parsed) return;
+// Historical visible messages may be repaired, but only the latest can change live mode.
+function recoverChemistryMarker(messageId, allowLive = true) {
+    const context = getContext(), chat = context.chat || [], index = Number(messageId), message = chat[index];
+    if (!message || message.is_user || message.is_system || !settings.enabled) return false;
+    const parsed = readChemistryMarker(message);
+    if (!parsed) return false;
+    const latest = allowLive && !chat.slice(index + 1).some(m => !m.is_user && !m.is_system);
     const record = messageSnapshot(message);
-    const before = record?.before || snapshotModes();
-    const after = { ...before, ...record?.after }, names = { ...record?.names };
-    for (const a of autoAssignments()) {
-        const c = findCharacter(a.characterId);
-        if (!Object.hasOwn(before, a.characterId)) before[a.characterId] = effectiveMode(a);
-        names[a.characterId] = c.name;
-        if (parsed.updates.has(c.alias)) after[a.characterId] = parsed.updates.get(c.alias);
-        else if (!Object.hasOwn(after, a.characterId)) after[a.characterId] = effectiveMode(a);
+    const before = { ...(record?.before || (latest ? snapshotModes() : historySnapshot(chat, index))) };
+    const after = { ...before, ...record?.after }, names = { ...record?.names }, reported = { ...record?.reported };
+    const tracked = autoAssignments();
+    reportMarker(parsed, tracked.map(a => findCharacter(a.characterId).alias));
+    for (const a of tracked) {
+        const c = findCharacter(a.characterId), id = a.characterId;
+        if (!parsed.updates.has(c.alias)) continue;
+        if (!Object.hasOwn(before, id)) before[id] = latest ? effectiveMode(a) : 'off';
+        names[id] = c.name;
+        after[id] = parsed.updates.get(c.alias);
+        reported[id] = after[id];
     }
     stripChemistryTag(message, parsed);
-    recordMessageState(message, before, after, names);
-    applyAutoSnapshot(after);
+    if (settings.autoEnabled) {
+        recordMessageState(message, before, after, names, reported);
+        if (latest) applyAutoSnapshot(after);
+    }
     redrawChemistryMessage(index, message);
     renderChemistryIndicator(index);
+    return true;
+}
+function persistChemistryRecovery(context = getContext()) {
     Promise.resolve(context.saveChat?.()).catch(error => console.warn('[Character Chemistry] Marker recovery save failed:', error));
 }
 function recoverLatestChemistryMarker() {
-    const chat = getContext().chat || [];
+    const context = getContext(), chat = context.chat || [];
     for (let i = chat.length - 1; i >= 0; i--) {
         if (chat[i]?.is_user || chat[i]?.is_system) continue;
-        recoverChemistryMarker(i);
+        if (recoverChemistryMarker(i)) persistChemistryRecovery(context);
         break;
     }
+}
+function recoverVisibleChemistryMarkers() {
+    if (typeof document === 'undefined') return;
+    const context = getContext();
+    let changed = false;
+    for (const node of document.querySelectorAll('#chat .mes[mesid]')) {
+        const id = Number(node.getAttribute('mesid'));
+        if (recoverChemistryMarker(id)) changed = true;
+        renderChemistryIndicator(id);
+    }
+    if (changed) persistChemistryRecovery(context);
 }
 function handleChemistryDeletion() {
     if (pendingGeneration || !settings.enabled || !settings.autoEnabled) return;
@@ -935,7 +982,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.4.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1527,7 +1574,8 @@ jQuery(async () => {
             ui.view = 'chat';
             ui.editCharacterId = null;
             render();
-            refreshChemistryIndicators();
+            recoverLatestChemistryMarker();
+            recoverVisibleChemistryMarkers();
         });
         eventSource.on(event_types.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
             if (dryRun) return;
@@ -1535,18 +1583,18 @@ jQuery(async () => {
         });
         eventSource.on(event_types.MESSAGE_RECEIVED, handleChemistryReply);
         eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (id, type) => {
-            if (type !== 'first_message' && !SKIP_ROLL_TYPES.includes(type)) recoverChemistryMarker(id);
+            if (type !== 'first_message' && !SKIP_ROLL_TYPES.includes(type) && recoverChemistryMarker(id)) persistChemistryRecovery();
             renderChemistryIndicator(id);
         });
         eventSource.on(event_types.MESSAGE_SWIPED, handleChemistrySwipe);
         eventSource.on(event_types.MESSAGE_DELETED, handleChemistryDeletion);
-        if (event_types.MORE_MESSAGES_LOADED) eventSource.on(event_types.MORE_MESSAGES_LOADED, refreshChemistryIndicators);
-        if (event_types.CHAT_LOADED) eventSource.on(event_types.CHAT_LOADED, () => { recoverLatestChemistryMarker(); refreshChemistryIndicators(); });
+        if (event_types.MORE_MESSAGES_LOADED) eventSource.on(event_types.MORE_MESSAGES_LOADED, recoverVisibleChemistryMarkers);
+        if (event_types.CHAT_LOADED) eventSource.on(event_types.CHAT_LOADED, () => { recoverLatestChemistryMarker(); recoverVisibleChemistryMarkers(); });
         if (event_types.MESSAGE_UPDATED) eventSource.on(event_types.MESSAGE_UPDATED, renderChemistryIndicator);
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
-        refreshChemistryIndicators();
-        console.log('[Character Chemistry] v2.4.1 ready');
+        recoverVisibleChemistryMarkers();
+        console.log('[Character Chemistry] v2.4.2 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
