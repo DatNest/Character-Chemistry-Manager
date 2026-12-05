@@ -85,10 +85,8 @@
     gap: 4px;
 }
 
-.ccm-nav,
-.ccm-mode-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-}
+.ccm-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ccm-mode-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .ccm-nav {
     padding: 0 5px 5px;
@@ -167,8 +165,9 @@
 }
 
 .ccm-mode-switch {
-    grid-template-columns: repeat(3, minmax(48px, 1fr));
-    min-width: min(200px, 100%);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    min-width: 0;
 }
 
 .ccm-injection-status {
@@ -362,10 +361,7 @@
         padding: 8px;
     }
 
-    .ccm-character-line {
-        align-items: stretch;
-        flex-direction: column;
-    }
+    .ccm-character-line { align-items: center; }
 
     .ccm-mode-switch {
         width: 100%;
@@ -396,3 +392,13 @@
         justify-self: end;
     }
 }
+
+.ccm-character-toggle { display: grid; gap: 2px; }
+.ccm-character-toggle > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccm-alias-field { margin-bottom: 8px; }
+.ccm-auto-settings { width: 100%; }
+.ccm-auto-settings > summary { cursor: pointer; }
+.ccm-auto-settings > textarea { width: 100%; resize: vertical; margin: 6px 0; }
+.ccm-auto-settings > small { display: block; }
+.ccm-auto-settings > button { margin-top: 6px; }
+.ccm-message-indicator { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 8px 0 2px; justify-content: flex-end; }

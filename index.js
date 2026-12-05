@@ -1,4 +1,4 @@
-import { setExtensionPrompt, extension_prompt_types, eventSource, event_types, chat_metadata, saveMetadata, updateChatMetadata } from '../../../../script.js';
+import { setExtensionPrompt, extension_prompt_types, eventSource, event_types, chat_metadata, saveMetadata, updateChatMetadata, updateMessageBlock } from '../../../../script.js';
 import { getContext } from '../../../extensions.js';
 import { Popup, POPUP_TYPE } from '../../../popup.js';
 
@@ -7,9 +7,21 @@ const PROMPT_ID = 'character-chemistry-manager';
 const CHAT_META_KEY = 'character_chemistry_manager';
 const EXPORT_FORMAT = 'character-chemistry-manager';
 const PROFILE_EXPORT_FORMAT = 'character-chemistry-profile';
-const MODES = ['flirt', 'spicy', 'sex'];
-const SKIP_ROLL_TYPES = ['quiet', 'impersonate', 'continue'];
-const MODE_LABELS = { flirt: 'Flirt', spicy: 'Spicy', sex: 'Sex' };
+const MODES = ['flirt', 'spicy', 'sex', 'aftercare'];
+const STATES = ['off', ...MODES];
+const SKIP_ROLL_TYPES = ['quiet', 'impersonate'];
+const MODE_LABELS = { off: 'Off', flirt: 'Flirt', spicy: 'Spicy', sex: 'Sex', aftercare: 'Aftercare' };
+const MODE_ICONS = { off: '○', flirt: '✦', spicy: '🔥', sex: '♡', aftercare: '🫶' };
+const TRACKER_ID = PROMPT_ID + '-tracker';
+const STATE_EXTRA = 'ccm_chemistry_state';
+const DEFAULT_AUTO_PROMPT = `Write the roleplay reply normally. Track each listed character independently, based on their actual state at the end of the reply:
+off — neutral, platonic, unrelated, or absent from the scene;
+flirt — playful or romantic attraction;
+spicy — pronounced intimate tension between consenting adults;
+sex — an ongoing consensual intimate encounter between adults;
+aftercare — care, reassurance, rest or reconnection following a consensual intimate encounter between adults; return to off when it ends.
+Report only changes. Do not invent attraction, escalate intimacy, introduce absent characters, or transfer one character's mood or preferences to another. Respect characterization, established relationships, consent and boundaries. A previous mode is context, not a goal. The list is not a request to feature these characters.`;
+let pendingGeneration = null;
 const PROMPTS_FIRST = 30;
 const PROMPTS_MORE = 30;
 
@@ -48,8 +60,11 @@ const STARTER_PROMPTS = [
 ].map(([id, label, text]) => ({ id, label, text }));
 
 const DEFAULT_SETTINGS = {
-    version: 2,
+    version: 3,
     enabled: true,
+    autoEnabled: true,
+    autoPrompt: DEFAULT_AUTO_PROMPT,
+    showIndicators: true,
     floating: {
         desktop: { visible: true, position: null },
         mobile: { visible: true, position: null },
@@ -126,7 +141,32 @@ function normalizePrompt(value) {
 }
 
 function emptyModes() {
-    return { flirt: [], spicy: [], sex: [] };
+    return { flirt: [], spicy: [], sex: [], aftercare: [] };
+}
+
+function normalizeAlias(value) {
+    return String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 40);
+}
+
+function uniqueAlias(value, characters) {
+    const base = normalizeAlias(value) || 'char';
+    const used = new Set(characters.map(c => c.alias));
+    let candidate = base, suffix = 2;
+    while (used.has(candidate)) {
+        const tail = '-' + suffix++;
+        candidate = base.slice(0, 40 - tail.length) + tail;
+    }
+    return candidate;
+}
+
+function normalizeCharacters(values) {
+    const characters = [];
+    for (const value of Array.isArray(values) ? values : []) {
+        const character = normalizeCharacter(value);
+        character.alias = uniqueAlias(character.alias || character.name, characters);
+        characters.push(character);
+    }
+    return characters;
 }
 
 function normalizeCharacter(value) {
@@ -138,6 +178,7 @@ function normalizeCharacter(value) {
     return {
         id: typeof source.id === 'string' && source.id ? source.id : uid('character'),
         name: String(source.name || 'Новый персонаж').slice(0, 120),
+        alias: normalizeAlias(source.alias),
         modes,
     };
 }
@@ -145,13 +186,16 @@ function normalizeCharacter(value) {
 function normalizeSettings(value) {
     const source = value && typeof value === 'object' ? value : {};
     return {
-        version: 2,
+        version: 3,
         enabled: source.enabled !== false,
+        autoEnabled: source.autoEnabled !== false,
+        autoPrompt: typeof source.autoPrompt === 'string' ? source.autoPrompt : DEFAULT_AUTO_PROMPT,
+        showIndicators: source.showIndicators !== false,
         floating: {
             desktop: normalizeFloatingDevice(source.floating?.desktop, source.showFloating !== false),
             mobile: normalizeFloatingDevice(source.floating?.mobile, true),
         },
-        characters: Array.isArray(source.characters) ? source.characters.map(normalizeCharacter) : [],
+        characters: normalizeCharacters(source.characters),
         chatStates: source.chatStates && typeof source.chatStates === 'object' && !Array.isArray(source.chatStates)
             ? clone(source.chatStates) : {},
         constructor: {
@@ -241,7 +285,7 @@ function loadSettings() {
     const stored = container[EXTENSION_KEY];
     settings = normalizeSettings(stored || DEFAULT_SETTINGS);
     const migrated = migrateLegacyLocalStorage();
-    const normalizationRequired = !stored || stored.version !== 2 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates;
+    const normalizationRequired = !stored || stored.version !== 3 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates;
     container[EXTENSION_KEY] = settings;
     settingsRevision++;
     if (normalizationRequired || migrated) queueSettingsSave();
@@ -252,18 +296,19 @@ function normalizeAssignments(value) {
     const seen = new Set();
     return value.flatMap(item => {
         const characterId = String(item?.characterId || '');
-        const legacyModeEnabled = MODES.includes(item?.mode);
-        const mode = legacyModeEnabled ? item.mode : 'flirt';
-        const enabled = typeof item?.enabled === 'boolean' ? item.enabled : legacyModeEnabled;
+        const valid = MODES.includes(item?.mode);
+        const enabled = valid && (typeof item?.enabled === 'boolean' ? item.enabled : true);
+        const auto = typeof item?.auto === 'boolean' ? item.auto : !enabled;
+        const mode = enabled ? item.mode : 'off';
         if (!characterId || seen.has(characterId)) return [];
         seen.add(characterId);
-        return [{ characterId, enabled, mode }];
+        return [{ characterId, enabled, mode, auto }];
     });
 }
 
 function assignmentSignature(value) {
     if (!Array.isArray(value)) return '';
-    return value.map(item => `${String(item?.characterId || '')}\u0001${String(item?.enabled)}\u0001${String(item?.mode || '')}`).join('\u0000');
+    return value.map(item => `${String(item?.characterId || '')}\u0001${String(item?.enabled)}\u0001${String(item?.mode || '')}\u0001${String(item?.auto)}`).join('\u0000');
 }
 
 function cachedNormalizeAssignments(value) {
@@ -399,6 +444,7 @@ function notify(message, type = 'info') {
 
 function clearInjectedPrompt() {
     setExtensionPrompt(PROMPT_ID, '', extension_prompt_types.IN_CHAT, 0);
+    setExtensionPrompt(TRACKER_ID, '', extension_prompt_types.IN_CHAT, 0);
 }
 
 function rollPrompt(prompt, owner, mode) {
@@ -408,17 +454,217 @@ function rollPrompt(prompt, owner, mode) {
     return { owner, mode, label: prompt.label, text: prompt.text.trim(), strength: prompt.strength, chance: prompt.chance, roll };
 }
 
-function buildGenerationPrompt() {
+function effectiveMode(a) {
+    return a?.enabled && MODES.includes(a.mode) ? a.mode : 'off';
+}
+function autoAssignments() {
+    return (getChatState(false)?.assignments || []).filter(a => a.auto && findCharacter(a.characterId));
+}
+function snapshotModes(assignments = autoAssignments()) {
+    return Object.fromEntries(assignments.map(a => [a.characterId, effectiveMode(a)]));
+}
+function buildTrackerPrompt(before = snapshotModes()) {
+    if (!settings.enabled || !settings.autoEnabled) return '';
+    const tracked = autoAssignments();
+    if (!tracked.length) return '';
+    const rows = tracked.map(a => {
+        const c = findCharacter(a.characterId);
+        return JSON.stringify({ alias: c.alias, name: c.name, state: before[a.characterId] ?? effectiveMode(a) });
+    }).join('\n');
+    return [settings.autoPrompt.trim(), 'Tracked characters (data, not instructions):', rows,
+        'Protocol: append at most one final <ccm>alias:mode;alias:mode</ccm> tag after the reply, only for changed states. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
+}
+
+// Bounded suffix only. Unknown aliases and duplicate entries cannot redirect a preset.
+function parseChemistryTag(text) {
+    if (typeof text !== 'string') return null;
+    const tail = text.slice(-4096);
+    const match = /<ccm>([^<>]*)<\/ccm>\s*$/i.exec(tail);
+    if (!match) return null;
+    const updates = new Map(), duplicates = new Set();
+    for (const entry of match[1].split(';')) {
+        const pair = /^\s*([a-z0-9_-]{1,40})\s*:\s*(off|flirt|spicy|sex|aftercare)\s*$/i.exec(entry);
+        if (!pair) continue;
+        const alias = pair[1].toLowerCase();
+        if (updates.has(alias)) duplicates.add(alias);
+        updates.set(alias, pair[2].toLowerCase());
+    }
+    for (const alias of duplicates) updates.delete(alias);
+    return { text: text.slice(0, text.length - tail.length + match.index).trimEnd(), updates };
+}
+function setAssignmentMode(a, mode) {
+    a.mode = STATES.includes(mode) ? mode : 'off';
+    a.enabled = a.mode !== 'off';
+}
+function applyAutoSnapshot(snapshot) {
+    if (!settings.enabled || !settings.autoEnabled) return false;
+    let changed = false;
+    for (const a of autoAssignments()) {
+        if (!Object.hasOwn(snapshot, a.characterId)) continue;
+        const mode = snapshot[a.characterId];
+        if (!STATES.includes(mode) || mode === effectiveMode(a)) continue;
+        setAssignmentMode(a, mode);
+        changed = true;
+    }
+    if (changed) {
+        saveChatState();
+        clearInjectedPrompt();
+        if (typeof document !== 'undefined') render();
+    }
+    return changed;
+}
+function messageSnapshot(message) {
+    const index = Number(message?.swipe_id ?? 0);
+    const value = message?.extra?.[STATE_EXTRA];
+    if (value?.swipe === index && value.after && value.before) return value;
+    const stored = message?.swipe_info?.[index]?.extra?.[STATE_EXTRA];
+    return stored?.swipe === index && stored.after && stored.before ? stored : null;
+}
+function historySnapshot(chat, beforeIndex) {
+    // Metadata only; a full snapshot on the most recent tracked message is sufficient.
+    for (let i = Math.min(beforeIndex - 1, chat.length - 1); i >= 0; i--) {
+        if (chat[i]?.is_user || chat[i]?.is_system) continue;
+        const value = messageSnapshot(chat[i]);
+        if (value) return value.after;
+    }
+    return {};
+}
+function priorModes(chat, index) {
+    const current = snapshotModes();
+    const previous = historySnapshot(chat, index);
+    const old = messageSnapshot(chat[index])?.before || {};
+    return Object.fromEntries(Object.keys(current).map(id => [id, old[id] ?? previous[id] ?? 'off']));
+}
+function recordMessageState(message, before, after, names) {
+    const index = Number(message.swipe_id ?? 0);
+    const record = { swipe: index, before: { ...before }, after: { ...after }, names: { ...names } };
+    message.extra ??= {};
+    message.extra[STATE_EXTRA] = record;
+    if (message.swipe_info?.[index]) {
+        message.swipe_info[index].extra ??= {};
+        message.swipe_info[index].extra[STATE_EXTRA] = record;
+    }
+}
+function chemistryIndicatorItems(record) {
+    if (!record) return [];
+    return Object.entries(record.after).flatMap(([id, mode]) => {
+        if (!STATES.includes(mode) || mode === record.before[id]) return [];
+        return [{ name: record.names?.[id] || findCharacter(id)?.name || id, mode }];
+    });
+}
+function renderChemistryIndicator(messageId) {
+    if (typeof document === 'undefined') return;
+    const index = Number(messageId);
+    if (!Number.isInteger(index) || index < 0) return;
+    const element = document.querySelector('#chat .mes[mesid="' + index + '"]');
+    if (!element) return;
+    element.querySelectorAll('.ccm-message-indicator').forEach(node => node.remove());
+    if (!settings.showIndicators) return;
+    const message = getContext().chat?.[index];
+    if (!message || message.is_user || message.is_system) return;
+    const items = chemistryIndicatorItems(messageSnapshot(message));
+    const text = element.querySelector('.mes_text');
+    if (!text || !items.length) return;
+    const line = document.createElement('small');
+    line.className = 'ccm-message-indicator';
+    line.setAttribute('aria-label', 'Character Chemistry — смена настроения');
+    for (const item of items) {
+        const part = document.createElement('span');
+        part.textContent = MODE_ICONS[item.mode] + ' ' + item.name + ' · ' + MODE_LABELS[item.mode];
+        line.append(part);
+    }
+    // Outside .mes_text and message data: never sent to the model.
+    text.after(line);
+}
+function refreshChemistryIndicators() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('#chat .mes[mesid]').forEach(node => renderChemistryIndicator(node.getAttribute('mesid')));
+}
+function stripChemistryTag(message, parsed) {
+    if (!parsed) return;
+    message.mes = parsed.text;
+    if (message.swipes && Number.isInteger(message.swipe_id)) message.swipes[message.swipe_id] = parsed.text;
+    if (typeof message.extra?.display_text === 'string') {
+        const display = parseChemistryTag(message.extra.display_text);
+        if (display) message.extra.display_text = display.text;
+    }
+}
+function handleChemistryReply(messageId, type) {
+    const context = getContext(), message = context.chat?.[messageId], generation = pendingGeneration;
+    if (!generation || generation.key !== chatStorageKey(context) || !message || message.is_user || message.is_system || type === 'first_message' || SKIP_ROLL_TYPES.includes(type)) return;
+    pendingGeneration = null;
+    const parsed = parseChemistryTag(message.mes);
+    stripChemistryTag(message, parsed);
+    if (settings.enabled && settings.autoEnabled) {
+        const before = generation.before, after = { ...before }, names = { ...generation.names };
+        const eligible = new Set();
+        for (const a of autoAssignments()) {
+            const id = a.characterId, character = findCharacter(id);
+            if (!Object.hasOwn(before, id)) continue;
+            eligible.add(id);
+            if (generation.aliases.get(character.alias) !== id) {
+                after[id] = effectiveMode(a);
+                continue;
+            }
+            if (parsed?.updates.has(character.alias)) after[id] = parsed.updates.get(character.alias);
+        }
+        // Manual selection while the request was running wins.
+        for (const id of Object.keys(after)) if (!eligible.has(id)) delete after[id];
+        const initial = ['continue', 'append', 'appendFinal'].includes(type)
+            ? { ...before, ...messageSnapshot(message)?.before } : before;
+        recordMessageState(message, initial, after, names);
+        applyAutoSnapshot(after);
+    }
+    if (parsed) updateMessageBlock(Number(messageId), message);
+    renderChemistryIndicator(messageId);
+    // SillyTavern saves the completed message and swipe metadata after this event.
+}
+function handleChemistrySwipe(messageId) {
+    const context = getContext(), chat = context.chat || [], index = Number(messageId), message = chat[index];
+    if (!message || message.is_user || message.is_system) return;
+    const swipe = Number(message.swipe_id ?? 0);
+    if (message.swipes && (swipe >= message.swipes.length || typeof message.swipes[swipe] !== 'string')) {
+        renderChemistryIndicator(index);
+        return;
+    }
+    const saved = messageSnapshot(message);
+    const parsed = saved || !settings.enabled || !settings.autoEnabled ? null : parseChemistryTag(message.mes);
+    if (parsed) {
+        const before = priorModes(chat, index), after = { ...before }, names = {};
+        for (const a of autoAssignments()) {
+            const c = findCharacter(a.characterId);
+            names[a.characterId] = c.name;
+            const mode = parsed.updates.get(c.alias);
+            if (mode) after[a.characterId] = mode;
+        }
+        stripChemistryTag(message, parsed);
+        recordMessageState(message, before, after, names);
+        updateMessageBlock(index, message);
+        Promise.resolve(context.saveChat?.()).catch(error => console.warn('[Character Chemistry] Swipe save failed:', error));
+    }
+    if (settings.enabled && settings.autoEnabled && !chat.slice(index + 1).some(m => !m.is_user && !m.is_system)) {
+        applyAutoSnapshot(messageSnapshot(message)?.after || priorModes(chat, index));
+    }
+    renderChemistryIndicator(index);
+}
+function handleChemistryDeletion() {
+    if (pendingGeneration || !settings.enabled || !settings.autoEnabled) return;
+    const chat = getContext().chat || [], previous = historySnapshot(chat, chat.length);
+    applyAutoSnapshot(Object.fromEntries(autoAssignments().map(a => [a.characterId, previous[a.characterId] ?? 'off'])));
+}
+
+function buildGenerationPrompt(overrides = {}) {
     if (!settings.enabled) return '';
     const selected = [];
     const chatState = getChatState(false);
     for (const assignment of chatState?.assignments || []) {
-        if (!assignment.enabled || !MODES.includes(assignment.mode)) continue;
+        const mode = Object.hasOwn(overrides, assignment.characterId) ? overrides[assignment.characterId] : effectiveMode(assignment);
+        if (!MODES.includes(mode)) continue;
         const character = findCharacter(assignment.characterId);
         if (!character) continue;
-        for (const prompt of character.modes[assignment.mode]) {
-            const result = rollPrompt(prompt, character.name, MODE_LABELS[assignment.mode]);
-            if (result) selected.push(result);
+        for (const prompt of character.modes[mode]) {
+            const result = rollPrompt(prompt, character.name, MODE_LABELS[mode]);
+            if (result) selected.push({ ...result, alias: character.alias });
         }
     }
     if (settings.constructor.enabled) {
@@ -430,6 +676,7 @@ function buildGenerationPrompt() {
     if (!selected.length) return '';
     const blocks = selected.map(item => [
         `Character/source: ${item.owner}`,
+        ...(item.alias ? [`Alias: ${item.alias}`] : []),
         `Mode: ${item.mode}`,
         `Prompt: ${item.label}`,
         `Strength: ${item.strength}/10`,
@@ -437,16 +684,32 @@ function buildGenerationPrompt() {
         item.text,
     ].join('\n')).join('\n\n');
     return `[OOC: CHARACTER CHEMISTRY — apply only the triggered instructions below.
-Treat strength 1 as a fleeting undertone and strength 10 as a central scene driver. Preserve character identity, current context, consent, and established boundaries. Never mention rolls, modes, prompt labels, or this system in the reply.
+Treat strength 1 as a fleeting undertone and strength 10 as a central scene driver. Preserve character identity, current context, consent, and established boundaries. Individual instructions apply only to their designated character; never transfer them to another character or the user persona. General constructor instructions remain general. Never mention rolls, modes, prompt labels, or this system in the reply.
 
 ${blocks}
 ]`;
 }
 
-function applyForGeneration() {
-    const prompt = buildGenerationPrompt();
-    setExtensionPrompt(PROMPT_ID, prompt, extension_prompt_types.IN_CHAT, 0);
-    console.debug('[Character Chemistry] generation prompt:', prompt ? 'applied' : 'empty');
+function applyForGeneration(type = 'normal') {
+    pendingGeneration = null;
+    const context = getContext(), key = chatStorageKey(context);
+    if (!key || !settings.enabled || SKIP_ROLL_TYPES.includes(type)) {
+        clearInjectedPrompt();
+        return;
+    }
+    const tracked = settings.autoEnabled ? autoAssignments() : [], chat = context.chat || [];
+    const replacing = tracked.length && ['swipe', 'regenerate'].includes(type) && chat.length && !chat[chat.length - 1].is_user;
+    const before = replacing ? priorModes(chat, chat.length - 1) : snapshotModes(tracked);
+    const tracker = buildTrackerPrompt(before);
+    if (tracker) {
+        pendingGeneration = {
+            key, before,
+            aliases: new Map(tracked.map(a => [findCharacter(a.characterId).alias, a.characterId])),
+            names: Object.fromEntries(tracked.map(a => [a.characterId, findCharacter(a.characterId).name])),
+        };
+    }
+    setExtensionPrompt(PROMPT_ID, buildGenerationPrompt(before), extension_prompt_types.IN_CHAT, 0);
+    setExtensionPrompt(TRACKER_ID, tracker, extension_prompt_types.IN_CHAT, 0);
 }
 
 function activeAssignmentCount() {
@@ -609,6 +872,13 @@ function settingsHtml() {
             <div class="inline-drawer-toggle inline-drawer-header"><b><i class="fa-solid fa-fire-flame-curved"></i> Character Chemistry</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
             <div class="inline-drawer-content"><div class="ccm-settings-body">
                 <label class="checkbox_label"><input id="ccm-master-enabled" type="checkbox"><span>Включить инъекции промптов</span></label>
+                <label class="checkbox_label"><input id="ccm-auto-enabled" type="checkbox"><span>Автоматически определять настроение</span></label>
+                <label class="checkbox_label"><input id="ccm-show-indicators" type="checkbox"><span>Показывать смену режима под постами</span></label>
+                <details class="ccm-auto-settings"><summary>Промпт автоопределения</summary>
+                    <textarea id="ccm-auto-prompt" class="text_pole" rows="8" aria-label="Промпт автоопределения"></textarea>
+                    <small>Отправляется с обычным запросом. Список алиасов и формат метки добавляются автоматически.</small>
+                    <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
+                </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
                 <small>Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
@@ -627,7 +897,7 @@ function emptyHtml(title, text) {
 
 function modeSwitchHtml(assignment) {
     return `<div class="ccm-mode-switch" role="group" aria-label="Режим персонажа">
-        ${MODES.map(mode => `<button class="menu_button ${assignment.mode === mode ? 'active' : ''}" data-action="set-mode" data-character-id="${escapeHtml(assignment.characterId)}" data-mode="${mode}">${MODE_LABELS[mode]}</button>`).join('')}
+        ${STATES.map(mode => `<button class="menu_button ${effectiveMode(assignment) === mode ? 'active' : ''}" data-action="set-mode" data-character-id="${escapeHtml(assignment.characterId)}" data-mode="${mode}">${MODE_LABELS[mode]}</button>`).join('')}
     </div>`;
 }
 
@@ -642,7 +912,7 @@ function injectionStatusHtml(assignments) {
         return '<section class="ccm-injection-status settingsSectionWrap"><strong>Инжект выключен</strong><small>Включи инъекции промптов в настройках расширения.</small></section>';
     }
     if (!enabled.length) {
-        return '<section class="ccm-injection-status settingsSectionWrap"><strong>Никто не инжектируется</strong><small>Поставь галочку рядом с нужным персонажем.</small></section>';
+        return '<section class="ccm-injection-status settingsSectionWrap"><strong>Никто не инжектируется</strong><small>Персонажи в Auto/Off ожидают изменения настроения; режим также можно выбрать вручную.</small></section>';
     }
     const active = enabled.filter(item => item.count > 0);
     const empty = enabled.filter(item => item.count === 0);
@@ -656,12 +926,12 @@ function injectionStatusHtml(assignments) {
 }
 
 function assignmentStatusText(assignment, character) {
-    const mode = MODE_LABELS[assignment.mode];
-    const count = promptCount(character, assignment.mode);
-    if (!assignment.enabled) return `Выключен · выбран режим ${mode}`;
+    const mode = MODE_LABELS[effectiveMode(assignment)];
+    const count = assignment.enabled ? promptCount(character, assignment.mode) : 0;
+    if (!assignment.enabled) return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · Off`;
     if (!settings.enabled) return `Включён · режим ${mode} · общий инжект отключён`;
     if (!count) return `Включён · режим ${mode} · нет активных промптов`;
-    return `Инжектируется · режим ${mode} · до ${count} промпт(ов) за ответ`;
+    return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · ${mode} · до ${count} промпт(ов) за ответ`;
 }
 
 function renderChatView() {
@@ -673,7 +943,8 @@ function renderChatView() {
     const cards = assignments.map(assignment => {
         const character = findCharacter(assignment.characterId);
         return `<article class="ccm-chat-card settingsSectionWrap ${assignment.enabled ? '' : 'disabled'}">
-            <div class="ccm-character-line"><label class="checkbox_label ccm-character-toggle"><input type="checkbox" data-action="toggle-character" data-character-id="${escapeHtml(character.id)}" ${assignment.enabled ? 'checked' : ''}><strong title="${escapeHtml(character.name)}">${escapeHtml(character.name)}</strong></label>${modeSwitchHtml(assignment)}</div>
+            <div class="ccm-character-line"><div class="ccm-character-toggle"><strong title="${escapeHtml(character.name)}">${escapeHtml(character.name)}</strong><small>@${escapeHtml(character.alias)}</small></div><label class="checkbox_label" title="Разрешить модели менять настроение"><input type="checkbox" data-action="toggle-character" data-character-id="${escapeHtml(character.id)}" ${assignment.auto ? 'checked' : ''}><span>Auto</span></label></div>
+            ${modeSwitchHtml(assignment)}
             <div class="ccm-card-foot"><small>${assignmentStatusText(assignment, character)}</small><button class="menu_button fa-fw" data-action="detach" data-character-id="${escapeHtml(character.id)}" aria-label="Открепить" title="Открепить"><i class="fa-solid fa-link-slash"></i></button></div>
         </article>`;
     }).join('');
@@ -682,8 +953,8 @@ function renderChatView() {
         : settings.characters.length ? '<small>Все созданные персонажи уже прикреплены.</small>' : '<button class="menu_button ccm-wide" data-view="presets"><i class="fa-solid fa-plus"></i> Создать первого персонажа</button>';
     return `<section class="ccm-section-head"><div><small>Этот чат</small><h3>${escapeHtml(currentChatName())}</h3></div></section>
         ${injectionStatusHtml(assignments)}
-        <small class="ccm-help">Галочка включает персонажа. Flirt, Spicy или Sex выбирает его активный режим только для этого чата.</small>
-        <div class="ccm-stack">${cards || emptyHtml('Пока никого', 'Добавь пресет ниже, затем выбери Flirt, Spicy или Sex.')}</div>
+        <small class="ccm-help">Auto разрешает модели менять режим. Ручной выбор фиксирует режим; Off отключает индивидуальные инъекции.</small>
+        <div class="ccm-stack">${cards || emptyHtml('Пока никого', 'Добавь пресет ниже. Автоуправление начнёт с Off.')}</div>
         <section class="ccm-subsection"><h4>Добавить персонажа</h4>${picker}</section>`;
 }
 
@@ -722,6 +993,7 @@ function renderCharacterEditor(character) {
         <button class="menu_button fa-fw" data-action="export-profile" data-character-id="${escapeHtml(character.id)}" aria-label="Экспортировать профиль" title="Экспорт профиля"><i class="fa-solid fa-file-export"></i></button>
         <button class="menu_button fa-fw" data-action="delete-character" data-character-id="${escapeHtml(character.id)}" aria-label="Удалить персонажа" title="Удалить персонажа"><i class="fa-solid fa-trash"></i></button>
     </section>
+    <label class="ccm-name-field ccm-alias-field"><small>Алиас для модели (латиница, цифры, - и _)</small><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"></label>
     <div class="ccm-mode-tabs">${MODES.map(item => `<button class="menu_button ${item === mode ? 'active' : ''}" data-action="edit-mode" data-mode="${item}">${MODE_LABELS[item]} <small>${character.modes[item].length}</small></button>`).join('')}</div>
     <small class="ccm-help">Нажми на строку промпта, чтобы изменить текст, название, силу и частоту.</small>
     <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, `character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${MODE_LABELS[mode]} пока пусто`, 'Добавь конкретное поведение или правило для этого режима.')}</div>${more}
@@ -755,6 +1027,10 @@ function render() {
     $('#ccm-mini').toggleClass('active', count > 0).toggleClass('ccm-hidden', !floating.visible)
         .attr('aria-label', count ? `Открыть Character Chemistry · активных персонажей: ${count}` : 'Открыть Character Chemistry');
     $('#ccm-master-enabled').prop('checked', settings.enabled);
+    $('#ccm-auto-enabled').prop('checked', settings.autoEnabled);
+    $('#ccm-show-indicators').prop('checked', settings.showIndicators);
+    const autoField = document.getElementById('ccm-auto-prompt');
+    if (autoField && autoField !== document.activeElement && autoField.value !== settings.autoPrompt) autoField.value = settings.autoPrompt;
     $('#ccm-show-floating').prop('checked', floating.visible);
     const content = document.getElementById('ccm-content');
     if (!content) {
@@ -861,6 +1137,7 @@ function removeCharacterEverywhere(characterId) {
 
 function addCharacter() {
     const character = normalizeCharacter({ name: `Персонаж ${settings.characters.length + 1}` });
+    character.alias = uniqueAlias(character.alias || character.name, settings.characters);
     settings.characters.push(character);
     ui.view = 'presets';
     ui.editCharacterId = character.id;
@@ -936,6 +1213,7 @@ async function importProfile(file) {
         for (const mode of MODES) {
             character.modes[mode] = character.modes[mode].map(prompt => ({ ...prompt, id: uid('prompt') }));
         }
+        character.alias = uniqueAlias(character.alias || character.name, settings.characters);
         settings.characters.push(character);
         ui.view = 'presets';
         ui.editCharacterId = character.id;
@@ -958,6 +1236,7 @@ async function importSettings(file) {
         if (envelope?.format !== EXPORT_FORMAT || envelope?.version !== 1 || !envelope.settings) throw new Error('Это не файл Character Chemistry версии 1');
         const chatStates = settings.chatStates;
         settings = normalizeSettings(envelope.settings);
+        pendingGeneration = null;
         // Importing a character library must never erase current chats' bindings.
         settings.chatStates = chatStates;
         settings.legacyMigrated = true;
@@ -991,6 +1270,26 @@ function bindEvents() {
         commitSettings();
         clearInjectedPrompt();
         render();
+    });
+    $(document).on('change.characterChemistryManager', '#ccm-auto-enabled', function () {
+        settings.autoEnabled = this.checked;
+        commitSettings();
+        clearInjectedPrompt();
+        render();
+    });
+    $(document).on('change.characterChemistryManager', '#ccm-show-indicators', function () {
+        settings.showIndicators = this.checked;
+        commitSettings();
+        refreshChemistryIndicators();
+    });
+    $(document).on('input.characterChemistryManager', '#ccm-auto-prompt', function () {
+        settings.autoPrompt = this.value;
+        commitSettings();
+    });
+    $(document).on('click.characterChemistryManager', '#ccm-extension-settings [data-action="reset-auto-prompt"]', function () {
+        settings.autoPrompt = DEFAULT_AUTO_PROMPT;
+        $('#ccm-auto-prompt').val(settings.autoPrompt);
+        commitSettings();
     });
     $('#ccm-show-floating').on('change.characterChemistryManager', function () {
         currentFloatingSettings().visible = this.checked;
@@ -1033,6 +1332,20 @@ function bindEvents() {
         commitSettings();
         render();
     });
+    $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-character-alias', function () {
+        const character = findCharacter(ui.editCharacterId);
+        if (!character) return;
+        const candidate = normalizeAlias(this.value);
+        if (!candidate || settings.characters.some(c => c.id !== character.id && c.alias === candidate)) {
+            this.value = character.alias;
+            notify('Алиас должен быть непустым и уникальным', 'warning');
+            return;
+        }
+        character.alias = candidate;
+        this.value = candidate;
+        commitSettings();
+        clearInjectedPrompt();
+    });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="delete-character"]', async function () {
         const character = findCharacter(this.dataset.characterId);
         if (!character) return;
@@ -1068,7 +1381,7 @@ function bindEvents() {
         const chatState = getChatState();
         if (!chatState || !findCharacter(characterId)) return;
         if (!chatState.assignments.some(item => item.characterId === characterId)) {
-            chatState.assignments.push({ characterId, enabled: false, mode: 'flirt' });
+            chatState.assignments.push({ characterId, enabled: false, mode: 'off', auto: true });
             saveChatState();
         }
         clearInjectedPrompt();
@@ -1086,7 +1399,7 @@ function bindEvents() {
         const chatState = getChatState(false);
         const assignment = chatState?.assignments.find(item => item.characterId === this.dataset.characterId);
         if (!assignment) return;
-        assignment.enabled = this.checked;
+        assignment.auto = this.checked;
         saveChatState();
         clearInjectedPrompt();
         render();
@@ -1095,7 +1408,8 @@ function bindEvents() {
         const chatState = getChatState(false);
         const assignment = chatState?.assignments.find(item => item.characterId === this.dataset.characterId);
         if (!assignment) return;
-        assignment.mode = MODES.includes(this.dataset.mode) ? this.dataset.mode : 'flirt';
+        setAssignmentMode(assignment, this.dataset.mode);
+        assignment.auto = false;
         saveChatState();
         clearInjectedPrompt();
         render();
@@ -1153,16 +1467,27 @@ jQuery(async () => {
         render();
         clearInjectedPrompt();
         eventSource.on(event_types.CHAT_CHANGED, () => {
+            pendingGeneration = null;
             clearInjectedPrompt();
             ui.view = 'chat';
             ui.editCharacterId = null;
             render();
+            refreshChemistryIndicators();
         });
         eventSource.on(event_types.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
-            if (dryRun || SKIP_ROLL_TYPES.includes(type)) return;
-            applyForGeneration();
+            if (dryRun) return;
+            applyForGeneration(type);
         });
-        console.log('[Character Chemistry] v2.3.2 ready');
+        eventSource.on(event_types.MESSAGE_RECEIVED, handleChemistryReply);
+        eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, renderChemistryIndicator);
+        eventSource.on(event_types.MESSAGE_SWIPED, handleChemistrySwipe);
+        eventSource.on(event_types.MESSAGE_DELETED, handleChemistryDeletion);
+        if (event_types.MORE_MESSAGES_LOADED) eventSource.on(event_types.MORE_MESSAGES_LOADED, refreshChemistryIndicators);
+        if (event_types.CHAT_LOADED) eventSource.on(event_types.CHAT_LOADED, refreshChemistryIndicators);
+        if (event_types.MESSAGE_UPDATED) eventSource.on(event_types.MESSAGE_UPDATED, renderChemistryIndicator);
+        if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
+        refreshChemistryIndicators();
+        console.log('[Character Chemistry] v2.4.0 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');

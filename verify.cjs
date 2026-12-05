@@ -29,6 +29,7 @@ const context = vm.createContext({
     crypto: { randomUUID: () => 'test-id' },
     localStorage: { getItem: () => null },
     setExtensionPrompt: () => {},
+    updateMessageBlock: () => {},
     extension_prompt_types: { IN_CHAT: 1 },
     getContext: () => context.mockContext,
     Math: Object.create(Math),
@@ -120,9 +121,9 @@ const assignments = vm.runInContext(`normalizeAssignments([
     { characterId: 'zoe', enabled: false, mode: 'spicy' }
 ])`, context);
 assert.deepEqual(JSON.parse(JSON.stringify(assignments)), [
-    { characterId: 'alex', enabled: true, mode: 'sex' },
-    { characterId: 'mia', enabled: false, mode: 'flirt' },
-    { characterId: 'zoe', enabled: false, mode: 'spicy' },
+    { characterId: 'alex', enabled: true, mode: 'sex', auto: false },
+    { characterId: 'mia', enabled: false, mode: 'off', auto: true },
+    { characterId: 'zoe', enabled: false, mode: 'off', auto: true },
 ]);
 
 assert.equal(vm.runInContext('activeAssignmentCount()', context), 2);
@@ -186,7 +187,7 @@ assert.equal(vm.runInContext(`uniqueImportedName('Alex')`, context), 'Alex (им
 assert.equal(vm.runInContext(`safeFilePart('A/B:*?')`, context), 'A-B-');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
-assert.equal(manifest.version, '2.3.3');
+assert.equal(manifest.version, '2.4.0');
 assert.equal(manifest.auto_update, false);
 
 assert.match(source, /character-chemistry-profile/);
@@ -232,5 +233,47 @@ const styleWithoutThemeBadge = styleSource.replace(/#ccm-mini \.ccm-badge\s*\{[^
 for (const property of ['color', 'background', 'border', 'border-radius', 'box-shadow', 'font', 'font-family', 'font-size', 'opacity', 'filter', 'backdrop-filter']) {
     assert.doesNotMatch(styleWithoutThemeBadge, new RegExp(`(^|[;{]\\s*)${property}\\s*:`, 'm'), `style.css must not define ${property}`);
 }
+
+
+// Auto mode, alias protocol, clean posts, per-swipe indicators, independent Aftercare.
+vm.runInContext(
+    "settings = normalizeSettings({ characters: [{ id:'alex', name:'Alex', alias:'alex', modes:{ aftercare:[{ text:'AFTERCARE_ONLY', chance:100 }] } }, { id:'mia', name:'Mia', alias:'mia' }, { id:'other', name:'Other', alias:'alex' }], autoPrompt:'CUSTOM_TRACKER' })",
+    context);
+context.mockContext.chatId = 'auto-test';
+context.mockContext.chatMetadata = { character_chemistry_manager: { assignments: [
+    { characterId:'alex', enabled:false, mode:'off', auto:true },
+    { characterId:'mia', enabled:false, mode:'off', auto:true },
+    { characterId:'other', enabled:false, mode:'off', auto:false },
+] } };
+context.mockContext.chat = [];
+assert.match(vm.runInContext('buildTrackerPrompt()', context), /CUSTOM_TRACKER/);
+assert.match(vm.runInContext('buildTrackerPrompt()', context), /"alias":"alex"/);
+assert.doesNotMatch(vm.runInContext('buildTrackerPrompt()', context), /"alias":"alex-2"/);
+assert.equal(vm.runInContext('settings.characters[2].alias', context), 'alex-2');
+assert.equal(vm.runInContext('parseChemistryTag("Hello <ccm>alex:flirt</ccm> later")', context), null);
+assert.equal(vm.runInContext('parseChemistryTag("Hello\\n<ccm>alex:flirt;alex:off</ccm>").updates.size', context), 0);
+vm.runInContext('applyForGeneration()', context);
+context.mockContext.chat.push({ mes:'Post\n<ccm>alex:aftercare;unknown:spicy</ccm>', swipe_id:0, swipes:['Post\n<ccm>alex:aftercare;unknown:spicy</ccm>'], swipe_info:[{extra:{}}], extra:{} });
+vm.runInContext('handleChemistryReply(0, "normal")', context);
+assert.equal(context.mockContext.chat[0].mes, 'Post');
+assert.equal(context.mockContext.chat[0].swipes[0], 'Post');
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'aftercare');
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[1])', context), 'off');
+assert.match(vm.runInContext('buildGenerationPrompt()', context), /AFTERCARE_ONLY/);
+assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[0]))[0].mode', context), 'aftercare');
+vm.runInContext('applyForGeneration("swipe")', context);
+context.mockContext.chat[0].swipe_id = 1;
+context.mockContext.chat[0].mes = 'Alternative';
+context.mockContext.chat[0].swipes.push('Alternative');
+context.mockContext.chat[0].swipe_info.push({extra:{}});
+vm.runInContext('handleChemistryReply(0, "swipe")', context);
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'off');
+context.mockContext.chat[0].swipe_id = 0;
+context.mockContext.chat[0].extra = context.mockContext.chat[0].swipe_info[0].extra;
+vm.runInContext('handleChemistrySwipe(0)', context);
+assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'aftercare');
+vm.runInContext('settings.autoEnabled = false', context);
+assert.equal(vm.runInContext('buildTrackerPrompt()', context), '');
+assert.match(vm.runInContext('buildGenerationPrompt()', context), /AFTERCARE_ONLY/);
 
 console.log('Character Chemistry verification: OK');
