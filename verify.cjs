@@ -187,7 +187,7 @@ assert.equal(vm.runInContext(`uniqueImportedName('Alex')`, context), 'Alex (им
 assert.equal(vm.runInContext(`safeFilePart('A/B:*?')`, context), 'A-B-');
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
-assert.equal(manifest.version, '2.4.3');
+assert.equal(manifest.version, '2.4.4');
 assert.equal(manifest.auto_update, false);
 
 assert.match(source, /character-chemistry-profile/);
@@ -346,4 +346,7 @@ assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[1])'
  assert.equal(context.mockContext.chat[0].swipes[0], parsedLong.text);
  assert.equal(vm.runInContext('effectiveMode(getChatState(false).assignments[0])', context), 'aftercare');
  assert.equal(vm.runInContext('chemistryIndicatorItems(messageSnapshot(getContext().chat[0]))[0].mode', context), 'aftercare');
- console.log('Character Chemistry verification: OK');
+ assert.match(source, /icon\.className = 'fa-solid ' \+ MODE_ICONS\[item\.mode\]/);
+assert.match(source, /aftercare: 'fa-mug-hot'/);
+assert.doesNotMatch(source, /part\.textContent = MODE_ICONS/);
+console.log('Character Chemistry verification: OK');

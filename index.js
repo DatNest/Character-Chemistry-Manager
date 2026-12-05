@@ -11,7 +11,7 @@ const MODES = ['flirt', 'spicy', 'sex', 'aftercare'];
 const STATES = ['off', ...MODES];
 const SKIP_ROLL_TYPES = ['quiet', 'impersonate'];
 const MODE_LABELS = { off: 'Off', flirt: 'Flirt', spicy: 'Spicy', sex: 'Sex', aftercare: 'Aftercare' };
-const MODE_ICONS = { off: '○', flirt: '✦', spicy: '🔥', sex: '♡', aftercare: '🫶' };
+const MODE_ICONS = { off: 'fa-circle', flirt: 'fa-star', spicy: 'fa-fire', sex: 'fa-heart', aftercare: 'fa-mug-hot' };
 const TRACKER_ID = PROMPT_ID + '-tracker';
 const STATE_EXTRA = 'ccm_chemistry_state';
 const DEFAULT_AUTO_PROMPT = `Write the roleplay reply normally. Track each listed character independently, based on their actual state at the end of the reply:
@@ -599,7 +599,10 @@ function renderChemistryIndicator(messageId) {
     line.setAttribute('aria-label', 'Character Chemistry — смена настроения');
     for (const item of items) {
         const part = document.createElement('span');
-        part.textContent = MODE_ICONS[item.mode] + ' ' + item.name + ' · ' + MODE_LABELS[item.mode];
+        const icon = document.createElement('i');
+        icon.className = 'fa-solid ' + MODE_ICONS[item.mode];
+        icon.setAttribute('aria-hidden', 'true');
+        part.append(icon, document.createTextNode(' ' + item.name + ' · ' + MODE_LABELS[item.mode]));
         line.append(part);
     }
     // Outside .mes_text and message data: never sent to the model.
@@ -981,7 +984,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.4.3 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.4.4 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1593,7 +1596,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.4.3 ready');
+        console.log('[Character Chemistry] v2.4.4 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
