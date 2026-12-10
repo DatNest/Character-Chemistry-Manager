@@ -650,3 +650,12 @@
 #ccm-panel .ccm-global-settings[hidden] { display:none!important; }
 #ccm-panel .ccm-global-settings .ccm-global-clear { margin-top:10px; white-space:normal; }
 #ccm-panel .ccm-global-gear[aria-expanded=true] { outline:1px solid currentColor; outline-offset:-2px; }
+
+/* 2.6.4 — flat global list and compact status chips */
+#ccm-panel .ccm-global-layout { gap:8px; }
+#ccm-panel .ccm-global-filters { padding:2px 0 3px; justify-content:flex-start; }
+#ccm-panel .ccm-global-filters .ccm-chip { font-size:11px!important; padding:4px 7px!important; min-height:25px!important; }
+#ccm-panel .ccm-global-filters .ccm-chip-selected { border-color:currentColor!important; box-shadow:inset 0 0 0 1px currentColor!important; }
+#ccm-panel .ccm-global-prompt-list { gap:6px; min-width:0; }
+#ccm-panel .ccm-global-prompt-list .ccm-prompt-row { padding:5px; border:1px solid var(--SmartThemeBorderColor,currentColor); border-radius:9px; }
+#ccm-panel .ccm-global-layout > .ccm-add-prompt-button.menu_button { margin:0; }
