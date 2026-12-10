@@ -65,6 +65,8 @@ let tagEditMode = false;
 let librarySearch = '';
 let presetSettingsOpen = null;
 let globalSettingsOpen = false;
+let globalPromptFilter = 'all';
+let outsideSettingsController = null;
 let lastInjection = null;
 let returnToChat = null;
 let characterIndexRevision = -1;
@@ -1031,7 +1033,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.6.3 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.6.4 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1223,14 +1225,22 @@ function renderPresetsView() {
     return renderPresetList();
 }
 
+function filterGlobalPrompts(prompts, filter = globalPromptFilter) {
+    return prompts.filter(prompt=>filter==='all'||(filter==='enabled'?prompt.enabled:!prompt.enabled));
+}
 function renderConstructorView() {
     const prompts = settings.constructor.prompts;
-    const shown = prompts.slice(0, ui.constructorOffset);
-    const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="constructor">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
-    return `<div class="ccm-editor-layout">
+    const filtered=filterGlobalPrompts(prompts);
+    const enabled=prompts.filter(p=>p.enabled).length;
+    const shown=filtered.slice(0,ui.constructorOffset);
+    const more=shown.length<filtered.length?`<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="constructor">Показать ещё ${Math.min(PROMPTS_MORE,filtered.length-shown.length)}</button>`:'';
+    const filters=[['all','Все',prompts.length],['enabled','Только включённые',enabled],['disabled','Только выключенные',prompts.length-enabled]];
+    return `<div class="ccm-editor-layout ccm-global-layout">
         <section class="ccm-library-heading ccm-global-heading"><div class="ccm-heading-line"><h2>Общие промпты</h2>${helpButton('Общие промпты','Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off. У каждого промпта есть собственный шанс, а у всего раздела — общий лимит.')}<button type="button" class="menu_button ccm-icon-action ccm-global-gear ${globalSettingsOpen?'active':''}" data-action="toggle-global-settings" title="Настройки общих промптов" aria-label="Настройки общих промптов" aria-controls="ccm-global-settings" aria-expanded="${globalSettingsOpen}"><i class="fa-solid fa-gear"></i></button></div></section>
         <section class="ccm-box ccm-global-settings" id="ccm-global-settings" ${globalSettingsOpen?'':'hidden'}><div class="ccm-box-heading"><h3>Настройки</h3><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled?'checked':''}><span>Включён</span></label></div>${limitField('ccm-global-limit',settings.constructor.maxInjectsPerTurn)}<button type="button" class="menu_button ccm-compact-button ccm-global-clear" data-action="clear-global-prompts" ${prompts.length?'':'disabled'}><i class="fa-solid fa-trash"></i> Удалить все общие промпты</button></section>
-        <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list"></i><h3>Общие инструкции</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,'constructor')).join('') || emptyHtml('Пока нет общих промптов','Добавь свой промпт.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button></section></div>`;
+        <div class="ccm-global-filters ccm-wheel-strip" data-scroll-key="global-filters" role="group" aria-label="Фильтр общих промптов">${filters.map(([id,label,count])=>`<button type="button" class="ccm-chip ${id==='all'?'ccm-chip-all':''} ${globalPromptFilter===id?'ccm-chip-selected':''}" data-action="filter-global-prompts" data-filter="${id}" aria-pressed="${globalPromptFilter===id}" ${id==='enabled'?'style="--ccm-tag-color:var(--SmartThemeQuoteColor,currentColor)"':id==='disabled'?'style="--ccm-tag-color:var(--SmartThemeEmColor,currentColor)"':''}>${id!=='all'?`<i class="fa-solid ${id==='enabled'?'fa-circle-check':'fa-circle-minus'}" aria-hidden="true"></i>`:''}<span class="ccm-chip-text">${label}</span><b class="ccm-chip-count">${count}</b></button>`).join('')}</div>
+        <div class="ccm-stack ccm-global-prompt-list">${shown.map(prompt=>promptRowHtml(prompt,'constructor')).join('') || (prompts.length?emptyHtml(globalPromptFilter==='enabled'?'Нет включённых промптов':'Нет выключенных промптов','Выбери другой фильтр.'):emptyHtml('Пока нет общих промптов','Добавь свой промпт.'))}</div>
+        ${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button></div>`;
 }
 
 function render() {
@@ -1271,7 +1281,7 @@ function showPanel() {
         leftAlign: true,
         allowVerticalScrolling: false,
         onOpen: () => render(),
-        onClose: () => { flushCharacterNameSave(); pickerOpen = false; globalSettingsOpen = false; managerPopup = null; },
+        onClose: () => { flushCharacterNameSave(); pickerOpen = false; globalSettingsOpen = false; presetSettingsOpen = null; managerPopup = null; },
     });
     void managerPopup.show();
 }
@@ -1345,7 +1355,10 @@ async function createPrompt(list, defaults) {
     const prompt = normalizePrompt(defaults);
     if (!await openPromptEditor(prompt, false)) return;
     list.push(prompt);
-    if (list === settings.constructor.prompts) ui.constructorOffset = Math.max(ui.constructorOffset, list.length);
+    if (list === settings.constructor.prompts) {
+        if(!filterGlobalPrompts([prompt]).length)globalPromptFilter='all';
+        ui.constructorOffset = Math.max(ui.constructorOffset, list.length);
+    }
     else ui.promptOffset = Math.max(ui.promptOffset, list.length);
     commitSettings();
     clearInjectedPrompt();
@@ -1790,7 +1803,28 @@ function bindHorizontalStrips(content, saved) {
     if(active){const strip=active.parentElement;const a=active.getBoundingClientRect(),b=strip.getBoundingClientRect();if(a.left<b.left)strip.scrollLeft-=b.left-a.left;else if(a.right>b.right)strip.scrollLeft+=a.right-b.right;}
     for(const list of content.querySelectorAll('.ccm-mode-prompt-scroll,.ccm-prompt-preview'))if(saved.has(list.dataset.scrollKey))list.scrollTop=saved.get(list.dataset.scrollKey);
 }
+function closeOutsideSettings(event) {
+    const target=event.target;
+    if(!(target instanceof Element))return;
+    const preset=document.getElementById('ccm-preset-settings');
+    if(preset?.open && !preset.contains(target) && !target.closest('#ccm-panel [data-action="toggle-preset-settings"],#ccm-panel [data-action="open-preset-settings"]')){
+        preset.open=false; presetSettingsOpen=null;
+        document.querySelector('#ccm-panel .ccm-hero-gear')?.setAttribute('aria-expanded','false');
+    }
+    const globalBox=document.getElementById('ccm-global-settings');
+    if(globalSettingsOpen && globalBox && !globalBox.contains(target) && !target.closest('#ccm-panel [data-action="toggle-global-settings"]')){
+        globalSettingsOpen=false;globalBox.hidden=true;
+        const gear=document.querySelector('#ccm-panel .ccm-global-gear');
+        gear?.setAttribute('aria-expanded','false');gear?.classList.remove('active');
+    }
+    for(const disclosure of document.querySelectorAll('#ccm-extension-settings .ccm-auto-settings[open],#ccm-panel .ccm-tag-chooser[open]')){
+        if(!disclosure.contains(target))disclosure.open=false;
+    }
+}
 function bindEvents() {
+    outsideSettingsController?.abort();
+    outsideSettingsController=new AbortController();
+    document.addEventListener('click',closeOutsideSettings,{capture:true,signal:outsideSettingsController.signal});
     $(document).off('.characterChemistryManager');
     $(globalThis).off('.characterChemistryManager');
     $('#ccm-master-enabled, #ccm-show-floating, #ccm-import-file').off('.characterChemistryManager');
@@ -2050,6 +2084,11 @@ function bindEvents() {
         clearInjectedPrompt();
         render();
     });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="filter-global-prompts"]', function () {
+        const value=this.dataset.filter;
+        if(!['all','enabled','disabled'].includes(value))return;
+        globalPromptFilter=value;ui.constructorOffset=PROMPTS_FIRST;render();
+    });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="toggle-global-settings"]', function () {
         globalSettingsOpen = !globalSettingsOpen;
         const box=document.getElementById('ccm-global-settings');
@@ -2064,7 +2103,7 @@ function bindEvents() {
         if(!confirmed||settings!==owner||settings.constructor.prompts!==list)return;
         list.splice(0,list.length);
         settings.constructor.enabled=false;
-        ui.constructorOffset=PROMPTS_FIRST;
+        globalPromptFilter='all';ui.constructorOffset=PROMPTS_FIRST;
         commitSettings();clearInjectedPrompt();render();
         notify('Все общие промпты удалены');
     });
@@ -2085,6 +2124,7 @@ function bindEvents() {
         card.classList.toggle('disabled', !prompt.enabled);
         commitSettings();
         clearInjectedPrompt();
+        if(card.dataset.scope==='constructor')render();
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="edit-prompt"]', async function () {
         const card = this.closest('.ccm-prompt-row');
@@ -2120,6 +2160,7 @@ jQuery(async () => {
             pickerOpen = false;
             returnToChat = null;
             presetSettingsOpen = null;
+            globalSettingsOpen = false;
             clearInjectedPrompt();
             ui.view = 'chat';
             ui.editCharacterId = null;
@@ -2145,7 +2186,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.6.0 ready');
+        console.log('[Character Chemistry] v2.6.4 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
