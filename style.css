@@ -343,9 +343,7 @@
     margin: 0;
 }
 
-#ccm-starter-select {
-    margin: 0 0 8px;
-}
+
 
 @media (max-width: 600px) {
     .popup:has(.ccm-panel) {
@@ -553,7 +551,7 @@
 #ccm-panel .ccm-prompts-box .ccm-prompt-row { padding:5px; border:1px solid var(--SmartThemeBorderColor,currentColor); border-radius:9px; }
 #ccm-panel .ccm-prompts-box .ccm-prompt-open.menu_button { text-align:left; min-width:0; }
 #ccm-panel .ccm-add-prompt-button.menu_button { min-height:35px; margin:8px 0 0; }
-#ccm-panel .ccm-box #ccm-starter-select { margin:0; width:100%; }
+
 @media(max-width:370px){#ccm-panel .ccm-library-v2.menu_button{grid-template-columns:45px minmax(0,1fr) 9px;gap:6px;padding:8px 6px;}#ccm-panel .ccm-library-avatar{width:45px;height:45px;}#ccm-panel .ccm-library-info .ccm-mode-stats{grid-template-columns:repeat(2,minmax(0,1fr));}#ccm-panel .ccm-profile-hero{grid-template-columns:54px minmax(0,1fr);gap:8px;}#ccm-panel .ccm-hero-avatar,#ccm-panel .ccm-hero-avatar .ccm-avatar{width:54px;height:54px;}}
 
 /* Long tag names stay on one line without stretching the profile card. */
@@ -644,3 +642,11 @@
 #ccm-panel .ccm-meter-label { position:relative; display:block; font:500 10px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif!important; letter-spacing:normal!important; white-space:nowrap!important; text-align:center; font-variant-numeric:tabular-nums; color:inherit; }
 #ccm-panel .ccm-meter-label b { font:700 10px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif!important; font-variant-numeric:tabular-nums; }
 @media(max-width:340px){#ccm-panel .ccm-prompt-summary{padding:4px;gap:3px;}#ccm-panel .ccm-prompt-meters{gap:3px;}#ccm-panel .ccm-meter-label,#ccm-panel .ccm-meter-label b{font-size:9px!important;}}
+
+/* 2.6.3 — empty-by-default global prompts, settings behind the title gear */
+#ccm-panel .ccm-global-heading { margin:4px 0 0; }
+#ccm-panel .ccm-global-heading .ccm-heading-line { justify-content:center; gap:5px; flex-wrap:nowrap; }
+#ccm-panel .ccm-global-heading h2 { min-width:0; }
+#ccm-panel .ccm-global-settings[hidden] { display:none!important; }
+#ccm-panel .ccm-global-settings .ccm-global-clear { margin-top:10px; white-space:normal; }
+#ccm-panel .ccm-global-gear[aria-expanded=true] { outline:1px solid currentColor; outline-offset:-2px; }
