@@ -1205,7 +1205,7 @@ function renderCharacterEditor(character) {
         <div class="ccm-hero-avatar">${avatarHtml(character,'ccm-avatar-large')}<button class="menu_button ccm-icon-action ccm-avatar-edit-button" data-action="open-preset-settings" title="Изменить аватар" aria-label="Изменить аватар"><i class="fa-solid fa-pencil"></i></button></div>
         <div class="ccm-hero-info"><h2 id="ccm-hero-name">${escapeHtml(character.name)}</h2>${characterTagEditorHtml(character)}</div>
     </section>
-    <details class="ccm-box ccm-preset-settings" id="ccm-preset-settings" ${presetSettingsOpen===character.id?'open':''}>
+    <details class="ccm-box ccm-preset-settings" id="ccm-preset-settings" data-character-id="${cid}" ${presetSettingsOpen===character.id?'open':''}>
         <summary><i class="fa-solid fa-gear" aria-hidden="true"></i><strong>Настройки</strong><i class="fa-solid fa-chevron-down ccm-disclosure" aria-hidden="true"></i></summary>
         <div class="ccm-settings-inner">
             <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-image" aria-hidden="true"></i><h3>Аватар пресета</h3>${helpButton('Аватар пресета','Изображение видно в библиотеке, выборе пресетов и текущем чате. Оно обрезается в квадрат до 128 пикселей. Внешняя ссылка должна разрешать загрузку изображения браузером.')}</div><div class="ccm-avatar-source-grid"><button class="menu_button ccm-compact-button" data-action="upload-avatar" data-character-id="${cid}"><i class="fa-solid fa-folder-open"></i><span>Из файла</span></button><button class="menu_button ccm-compact-button" data-action="paste-avatar" data-character-id="${cid}"><i class="fa-solid fa-clipboard"></i><span>Из буфера</span></button><button class="menu_button ccm-compact-button" data-action="link-avatar" data-character-id="${cid}"><i class="fa-solid fa-link"></i><span>По ссылке</span></button>${character.avatar?`<button class="menu_button ccm-icon-action" data-action="remove-avatar" data-character-id="${cid}" title="Убрать аватар" aria-label="Убрать аватар"><i class="fa-solid fa-trash"></i></button>`:''}</div><input id="ccm-avatar-file" data-character-id="${cid}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden></section>
@@ -1255,6 +1255,8 @@ function render() {
         return;
     }
     $('.ccm-nav [data-view]').removeClass('active').filter(`[data-view="${ui.view}"]`).addClass('active');
+    const previousDisclosure = document.getElementById('ccm-preset-settings');
+    if (previousDisclosure && ui.view === 'presets' && previousDisclosure.dataset.characterId === ui.editCharacterId) presetSettingsOpen = previousDisclosure.open ? ui.editCharacterId : null;
     const html = ui.view === 'presets' ? renderPresetsView() : ui.view === 'constructor' ? renderConstructorView() : renderChatView();
     content.innerHTML = html;
     const disclosure = document.getElementById('ccm-preset-settings');
