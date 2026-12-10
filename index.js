@@ -1219,9 +1219,9 @@ async function openPromptEditor(prompt, persist = true) {
     const popup = new Popup(html, POPUP_TYPE.CONFIRM, '', {
         wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: 'Сохранить', cancelButton: 'Отмена',
         onClosing: (p) => {
-            if (p.result !== 1) return;
+            if (p.result !== 1) return true;
             const root = document.getElementById(id);
-            if (!root) return;
+            if (!root) return true;
             draft.label = root.querySelector('[data-field="label"]').value;
             draft.text = root.querySelector('[data-field="text"]').value;
             draft.enabled = root.querySelector('[data-field="enabled"]').checked;
@@ -1229,6 +1229,7 @@ async function openPromptEditor(prompt, persist = true) {
                 const value = document.getElementById(id+'-'+key+'-number').value;
                 if (value !== '') draft[key] = Math.round(clampNumber(value,min,max,draft[key]));
             }
+            return true;
         },
         onOpen: () => {
             const root = document.getElementById(id);
