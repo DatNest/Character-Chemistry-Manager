@@ -563,3 +563,54 @@
 #ccm-panel .ccm-tag-chooser-content { min-width:0; }
 #ccm-panel .ccm-library-info .ccm-card-tags { min-width:0; }
 #ccm-panel .ccm-library-v2 .ccm-library-info .ccm-mode-stat > span { font-size:clamp(9px,2.4vw,10px)!important; }
+
+/* 2.6.0 — compact horizontal strips, profile gear, connected mode workspace */
+#ccm-panel .ccm-wheel-strip { display:flex!important; flex-wrap:nowrap!important; align-items:center; gap:5px; min-width:0; max-width:100%; overflow-x:auto!important; overflow-y:hidden!important; scrollbar-width:none!important; -ms-overflow-style:none; overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
+#ccm-panel .ccm-wheel-strip::-webkit-scrollbar { display:none!important; width:0!important; height:0!important; }
+#ccm-panel .ccm-wheel-strip > * { flex:0 0 auto!important; }
+#ccm-panel .ccm-tag-bar { display:flex; align-items:center; gap:5px; padding:5px 6px; margin:0 0 8px; }
+#ccm-panel .ccm-tag-bar .ccm-chip-scroll { flex:1; padding:2px; min-width:0; }
+#ccm-panel .ccm-tag-bar .ccm-icon-action.menu_button { width:27px!important; min-width:27px!important; height:27px!important; min-height:27px!important; flex-basis:27px; }
+#ccm-panel .ccm-profile-hero { position:relative; grid-template-columns:68px minmax(0,1fr) 30px; gap:8px; align-items:center; }
+#ccm-panel .ccm-hero-title { display:flex; align-items:center; gap:3px; min-width:0; }
+#ccm-panel .ccm-hero-title h2 { min-width:0; overflow-wrap:anywhere; }
+#ccm-panel .ccm-hero-title .ccm-icon-action.menu_button { width:23px!important; min-width:23px!important; height:23px!important; min-height:23px!important; flex-basis:23px; font-size:11px; }
+#ccm-panel .ccm-hero-gear { align-self:start; }
+#ccm-panel .ccm-hero-gear[aria-expanded=true] { outline:1px solid currentColor; outline-offset:-2px; }
+#ccm-panel .ccm-profile-tags { flex-wrap:nowrap; }
+#ccm-panel .ccm-profile-tags:has(.ccm-tag-chooser[open]) { flex-wrap:wrap; }
+#ccm-panel .ccm-hero-tags { flex:0 1 auto; min-width:0; }
+#ccm-panel .ccm-hero-tags:empty { display:none!important; }
+#ccm-panel .ccm-hero-tags .ccm-chip { max-width:none!important; min-width:max-content!important; }
+#ccm-panel .ccm-hero-settings { grid-column:1/-1; min-width:0; }
+#ccm-panel .ccm-hero-settings > summary { display:none!important; }
+#ccm-panel .ccm-hero-settings:not([open]) { display:none; }
+#ccm-panel .ccm-hero-settings .ccm-settings-inner { margin-top:0; }
+#ccm-panel .ccm-card-tags.ccm-wheel-strip { flex-wrap:nowrap!important; }
+#ccm-panel .ccm-library-info .ccm-mode-stats.ccm-wheel-strip { display:flex!important; gap:3px; }
+#ccm-panel .ccm-library-info .ccm-mode-stat { min-width:48px; flex:1 0 48px!important; }
+#ccm-panel .ccm-library-info .ccm-mode-stat > span { max-width:80px; overflow:hidden; text-overflow:ellipsis; }
+#ccm-panel .ccm-mode-switch.ccm-wheel-strip { display:flex!important; }
+#ccm-panel .ccm-mode-switch.ccm-wheel-strip .menu_button { width:auto!important; min-width:48px; margin:0; padding:6px; white-space:nowrap; }
+#ccm-panel .ccm-mode-workspace { padding:9px; }
+#ccm-panel .ccm-mode-workspace > .ccm-box-heading { margin-bottom:6px; gap:4px; }
+#ccm-panel .ccm-mode-workspace > .ccm-box-heading h3 { font-size:1em; }
+#ccm-panel .ccm-mode-strip.ccm-wheel-strip { padding:2px 1px 5px; margin:0!important; gap:4px; }
+#ccm-panel .ccm-mode-strip .ccm-mode-tab.menu_button { display:inline-grid!important; grid-template-columns:auto auto!important; grid-template-rows:auto auto; justify-items:center; align-items:center; gap:2px 4px; min-height:44px!important; width:auto!important; min-width:64px!important; padding:5px 7px!important; position:relative; }
+#ccm-panel .ccm-mode-strip .ccm-mode-tab > span { grid-column:1/-1; grid-row:2; font-size:11px; white-space:nowrap!important; text-align:center; }
+#ccm-panel .ccm-mode-strip .ccm-mode-tab > i:first-child { grid-column:1; grid-row:1; display:block!important; font-size:12px; }
+#ccm-panel .ccm-mode-strip .ccm-mode-tab .ccm-mode-count { grid-column:2; grid-row:1; min-width:19px; font-size:10px; padding:1px 3px; }
+#ccm-panel .ccm-mode-strip .ccm-local-mode { position:absolute; right:3px; top:2px; font-size:8px; opacity:.8; }
+#ccm-panel .ccm-mode-content { border-top:1px solid var(--SmartThemeBorderColor,currentColor); padding-top:9px; margin-top:4px; min-width:0; }
+#ccm-panel .ccm-mode-prompt-scroll { max-height:330px; overflow-y:auto; overscroll-behavior-y:contain; scrollbar-width:thin; padding:1px; min-width:0; }
+#ccm-panel .ccm-mode-prompt-scroll .ccm-prompt-row { grid-template-columns:auto minmax(0,1fr) auto; }
+#ccm-panel .ccm-mode-prompt-scroll .ccm-prompt-row > .menu_button.fa-fw { grid-column:auto; }
+.ccm-mode-editor-dialog .ccm-mode-scope { display:grid; grid-template-columns:1fr 1fr; gap:0; border:1px solid var(--SmartThemeBorderColor,currentColor); border-radius:12px; padding:3px; }
+.ccm-mode-editor-dialog .ccm-mode-scope .menu_button { margin:0; width:100%; border-radius:9px; min-height:34px; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:4px; margin-top:5px; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button { width:100%; min-width:0; min-height:30px; margin:0; }
+.ccm-mode-editor-dialog .ccm-mode-editor-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.ccm-mode-editor-dialog [hidden] { display:none!important; }
+.ccm-global-mode-row.menu_button { display:flex; gap:8px; width:100%; text-align:left; }
+.ccm-global-mode-row strong { flex:1; }
+@media(max-width:370px){#ccm-panel .ccm-profile-hero{grid-template-columns:54px minmax(0,1fr) 30px;gap:6px;}#ccm-panel .ccm-mode-workspace > .ccm-box-heading h3{font-size:.92em;}}
