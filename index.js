@@ -27,7 +27,7 @@ const MODE_CONDITIONS = {
     sex:'An ongoing consensual intimate encounter between adults.',
     aftercare:'Care, reassurance, rest or reconnection following a consensual intimate encounter between adults; return to off when it ends.',
 };
-const MODE_ICON_CHOICES = ['fa-star','fa-fire','fa-heart','fa-mug-hot','fa-hand-holding-heart','fa-shield-halved','fa-house','fa-moon','fa-sun','fa-cloud-rain','fa-bolt','fa-book','fa-music','fa-leaf','fa-user-group','fa-face-smile','fa-gamepad','fa-handshake','fa-circle'];
+const MODE_ICON_CHOICES = ["fa-star","fa-fire","fa-heart","fa-mug-hot","fa-hand-holding-heart","fa-shield-halved","fa-house","fa-moon","fa-sun","fa-cloud-rain","fa-bolt","fa-book","fa-music","fa-leaf","fa-user-group","fa-face-smile","fa-gamepad","fa-handshake","fa-circle","fa-heart-crack","fa-heart-pulse","fa-face-kiss-wink-heart","fa-face-grin-hearts","fa-face-laugh-beam","fa-face-grin-wink","fa-face-angry","fa-face-sad-tear","fa-face-frown","fa-face-meh","fa-face-surprise","fa-face-flushed","fa-face-tired","fa-face-grin-squint","fa-face-rolling-eyes","fa-face-grin-tears","fa-hand-holding","fa-hand-holding-medical","fa-hands-holding","fa-hands-clapping","fa-hand-fist","fa-hand-peace","fa-hand-point-up","fa-hand-sparkles","fa-people-arrows","fa-people-group","fa-person","fa-person-walking","fa-person-running","fa-person-praying","fa-user-secret","fa-user-ninja","fa-user-astronaut","fa-user-doctor","fa-user-shield","fa-users","fa-crown","fa-chess-knight","fa-chess-king","fa-dragon","fa-paw","fa-cat","fa-dog","fa-dove","fa-feather","fa-fish","fa-spider","fa-frog","fa-horse","fa-bug","fa-seedling","fa-tree","fa-clover","fa-mountain","fa-water","fa-snowflake","fa-umbrella","fa-rainbow","fa-cloud","fa-plant-wilt","fa-fire-flame-curved","fa-meteor","fa-wind","fa-tornado","fa-icicles","fa-anchor","fa-compass","fa-map-location-dot","fa-location-dot","fa-globe","fa-earth-americas","fa-gift","fa-cake-candles","fa-cookie","fa-pizza-slice","fa-ice-cream","fa-martini-glass","fa-wine-glass","fa-utensils","fa-kitchen-set","fa-mug-saucer","fa-bed","fa-couch","fa-bath","fa-shirt","fa-glasses","fa-hat-wizard","fa-gem","fa-ring","fa-wand-magic-sparkles","fa-wand-sparkles","fa-magic","fa-scroll","fa-book-open","fa-pen-nib","fa-paintbrush","fa-palette","fa-camera","fa-film","fa-masks-theater","fa-guitar","fa-headphones","fa-bell","fa-comment","fa-comment-dots","fa-comments","fa-envelope","fa-paper-plane","fa-lock","fa-key","fa-eye","fa-eye-slash","fa-magnifying-glass","fa-lightbulb","fa-brain","fa-puzzle-piece","fa-flag","fa-trophy","fa-medal","fa-bullseye","fa-hourglass-half","fa-clock","fa-calendar-days","fa-scale-balanced","fa-gavel","fa-shield","fa-skull","fa-skull-crossbones","fa-ghost","fa-bomb","fa-explosion","fa-crosshairs","fa-burst","fa-mask","fa-bandage","fa-kit-medical","fa-pills","fa-syringe","fa-thermometer-half","fa-stethoscope","fa-wheelchair","fa-dumbbell","fa-bicycle","fa-person-hiking","fa-tent","fa-fire-extinguisher","fa-circle-exclamation","fa-triangle-exclamation","fa-circle-question","fa-circle-check","fa-circle-xmark","fa-infinity","fa-yin-yang","fa-peace","fa-venus","fa-mars","fa-venus-mars","fa-dice","fa-dice-d20","fa-fingerprint","fa-link","fa-chain-broken","fa-star-half-stroke","fa-certificate","fa-compact-disc","fa-satellite","fa-rocket","fa-robot"];
 const FACTORY_MODES = Object.fromEntries(MODES.map(id=>[id,{id,name:MODE_LABELS[id],icon:MODE_ICONS[id],condition:MODE_CONDITIONS[id],auto:true}]));
 const LEGACY_AUTO_PROMPT=DEFAULT_AUTO_PROMPT;
 function cleanAutoPrompt(value) {
@@ -1107,7 +1107,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.6.0 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.6.1 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1766,7 +1766,7 @@ async function editModeDefinition(character,id=null,forceGlobal=false) {
     const html=`<div id="${dialogId}" class="ccm-prompt-editor ccm-mode-editor-dialog"><h3>${id?'Редактирование режима':'Новый режим поведения'}</h3>
         ${character&&!forceGlobal?`<div class="ccm-mode-scope" role="group" aria-label="Область применения"><button type="button" class="menu_button active" data-scope-choice="local">Этот пресет</button><button type="button" class="menu_button" data-scope-choice="global">Все пресеты</button></div>`:'<small>Для всех пресетов</small>'}
         <label>Название<input class="text_pole" data-mode-field="name" maxlength="48"></label>
-        <div><strong>Иконка</strong><div class="ccm-mode-icon-grid">${MODE_ICON_CHOICES.map(icon=>`<button type="button" class="menu_button" data-mode-icon="${icon}" title="${icon.slice(3)}" aria-label="${icon.slice(3)}"><i class="fa-solid ${icon}"></i></button>`).join('')}</div></div>
+        <div class="ccm-mode-icon-picker"><div class="ccm-mode-icon-heading"><strong>Иконка</strong><small>187 · <i class="fa-solid fa-arrows-left-right" aria-hidden="true"></i></small></div><div class="ccm-mode-icon-grid" role="group" aria-label="Выбор иконки, горизонтальная прокрутка">${MODE_ICON_CHOICES.map(icon=>`<button type="button" class="menu_button" data-mode-icon="${icon}" title="${icon.slice(3)}" aria-label="${icon.slice(3)}"><i class="fa-solid ${icon}"></i></button>`).join('')}</div></div>
         <label class="checkbox_label"><input type="checkbox" data-mode-field="auto"><span>Автоматическая активация</span></label>
         <div data-condition-box><div class="ccm-heading-line"><strong>Условие активации</strong>${helpButton('Условие активации','Кратко опиши состояние или ситуацию, которой соответствует режим. Модель выбирает один подходящий режим; если ни один не подходит — Off.')}</div><textarea class="text_pole" data-mode-field="condition" rows="4" maxlength="4000" placeholder="Playful or romantic attraction."></textarea></div>
         <div class="ccm-mode-editor-actions"><button type="button" class="menu_button" data-mode-reset>Восстановить настройки</button><button type="button" class="menu_button" data-mode-delete><i class="fa-solid fa-trash"></i> Удалить режим</button></div></div>`;
@@ -1790,7 +1790,21 @@ async function editModeDefinition(character,id=null,forceGlobal=false) {
             auto.onchange=()=>{read();paint();};
             reset.onclick=()=>{action='reset';chosen=scope;resultDraft=null;popup.complete(1);};
             del.onclick=()=>{action='delete';chosen=scope;resultDraft=null;popup.complete(1);};
-            root.ccmRead=read;paint();
+            const strip=root.querySelector('.ccm-mode-icon-grid');
+            const revealIcon=()=>{
+                const selected=strip?.querySelector('[aria-pressed="true"]');
+                if(!selected)return;
+                const a=selected.getBoundingClientRect(),b=strip.getBoundingClientRect();
+                if(a.left<b.left)strip.scrollLeft-=b.left-a.left+4;
+                else if(a.right>b.right)strip.scrollLeft+=a.right-b.right+4;
+            };
+            strip?.addEventListener('wheel',event=>{
+                if(event.ctrlKey||Math.abs(event.deltaX)>Math.abs(event.deltaY)||strip.scrollWidth<=strip.clientWidth+1)return;
+                const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?strip.clientWidth:1);
+                if(delta){event.preventDefault();strip.scrollLeft+=delta;}
+            },{passive:false});
+            for(const b of root.querySelectorAll('[data-scope-choice]'))b.addEventListener('click',revealIcon);
+            root.ccmRead=read;paint();requestAnimationFrame(revealIcon);
         },
         onClosing:p=>{
             if(p.result!==1||action!=='save')return true;
