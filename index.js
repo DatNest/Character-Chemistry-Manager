@@ -283,12 +283,24 @@ function normalizeSettings(value) {
     const source = value && typeof value === 'object' ? value : {};
     const tags = normalizeTags(source.tags);
     const validTags = new Set(tags.map(t => t.id));
+    const modeDefinitions=normalizeModeDefinitions(source.modeDefinitions,true);
+    let autoPrompt=String(typeof source.autoPrompt==='string'?source.autoPrompt:LEGACY_AUTO_PROMPT);
+    if(!source.modeDefinitions){
+        // Migrate custom edits to the old one-line built-in mode descriptions, too.
+        autoPrompt=autoPrompt.split('\n').filter(line=>{
+            const match=/^\s*(flirt|spicy|sex|aftercare)\s+[—–-]\s+(.+?)\s*$/i.exec(line);
+            if(!match)return true;
+            const id=match[1].toLowerCase(),condition=match[2].replace(/;\s*$/,'');
+            if(!LEGACY_AUTO_PROMPT.split('\n').some(old=>old.trim()===line.trim()))modeDefinitions[id].condition=condition.slice(0,4000);
+            return false;
+        }).join('\n');
+    }
     return {
         version: 4,
-        modeDefinitions: normalizeModeDefinitions(source.modeDefinitions,true),
+        modeDefinitions,
         enabled: source.enabled !== false,
         autoEnabled: source.autoEnabled !== false,
-        autoPrompt: cleanAutoPrompt(typeof source.autoPrompt === 'string' ? source.autoPrompt : DEFAULT_AUTO_PROMPT),
+        autoPrompt: cleanAutoPrompt(autoPrompt),
         showIndicators: source.showIndicators !== false,
         floating: {
             desktop: normalizeFloatingDevice(source.floating?.desktop, source.showFloating !== false),
@@ -647,7 +659,7 @@ function applyAutoSnapshot(snapshot) {
     for (const a of autoAssignments()) {
         if (!Object.hasOwn(snapshot, a.characterId)) continue;
         const mode = snapshot[a.characterId];
-        if (!availableMode(findCharacter(a.characterId),mode) || mode === effectiveMode(a)) continue;
+        if (!automaticMode(findCharacter(a.characterId),mode) || mode === effectiveMode(a)) continue;
         setAssignmentMode(a, mode);
         changed = true;
     }
@@ -1273,8 +1285,8 @@ function renderCharacterEditor(character) {
         </div>
     </details></section>
     <section class="ccm-box ccm-modes-box ccm-prompts-box ccm-mode-workspace"><div class="ccm-box-heading"><i class="fa-solid fa-layer-group"></i><h3>Режимы поведения</h3>${helpButton('Режимы поведения','Выбери режим, чтобы переключить список промптов. Шестерёнка меняет условия режима, плюс создаёт новый.')}<button class="menu_button ccm-icon-action" data-action="edit-mode-definition" data-mode="${mode}" title="Настроить выбранный режим" aria-label="Настроить выбранный режим"><i class="fa-solid fa-gear"></i></button><button class="menu_button ccm-icon-action" data-action="new-mode-definition" title="Создать режим" aria-label="Создать режим"><i class="fa-solid fa-plus"></i></button></div>
-    <div class="ccm-mode-tabs ccm-wheel-strip ccm-mode-strip" data-scroll-key="edit-modes">${ids.map(item=>`<button class="menu_button ccm-mode-tab ${item===mode?'active':''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${modeIcon(character,item)}"></i><span>${escapeHtml(modeLabel(character,item))}</span><b class="ccm-mode-count">${promptList(character,item).length}</b>${character.localModes?.[item]?'<i class="fa-solid fa-sliders ccm-local-mode" title="Индивидуальные настройки"></i>':''}</button>`).join('')}</div>
-    <div class="ccm-mode-content"><div class="ccm-box-heading"><h3>Промпты · ${escapeHtml(modeLabel(character,mode))}</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack ccm-mode-prompt-scroll" data-scroll-key="prompts-${mode}">${shown.map(prompt=>promptRowHtml(prompt,`character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${modeLabel(character,mode)} пока пусто`,'Добавь конкретное поведение или правило для этого режима.')}${more}</div><button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт</button></div></section>
+    <div class="ccm-mode-tabs ccm-wheel-strip ccm-mode-strip" data-scroll-key="edit-modes-${cid}">${ids.map(item=>`<button class="menu_button ccm-mode-tab ${item===mode?'active':''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${modeIcon(character,item)}"></i><span>${escapeHtml(modeLabel(character,item))}</span><b class="ccm-mode-count">${promptList(character,item).length}</b>${character.localModes?.[item]?'<i class="fa-solid fa-sliders ccm-local-mode" title="Индивидуальные настройки"></i>':''}</button>`).join('')}</div>
+    <div class="ccm-mode-content"><div class="ccm-box-heading"><h3>Промпты · ${escapeHtml(modeLabel(character,mode))}</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack ccm-mode-prompt-scroll" data-scroll-key="prompts-${cid}-${mode}">${shown.map(prompt=>promptRowHtml(prompt,`character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${modeLabel(character,mode)} пока пусто`,'Добавь конкретное поведение или правило для этого режима.')}${more}</div><button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт</button></div></section>
     </div>`;
 }
 
@@ -1747,7 +1759,8 @@ async function editModeDefinition(character,id=null,forceGlobal=false) {
     const blank={name:'',icon:'fa-star',condition:'',auto:true};
     let scope=forceGlobal||!character?'global':'local';
     const initial=existing||blank;
-    let drafts={local:{...(local()||initial)},global:{...(global()||initial)}};
+    const newDraft={...blank};
+    let drafts=id?{local:{...(local()||initial)},global:{...(global()||initial)}}:{local:newDraft,global:newDraft};
     let action='save', chosen=scope, resultDraft=null;
     const dialogId=uid('ccm-mode-editor');
     const html=`<div id="${dialogId}" class="ccm-prompt-editor ccm-mode-editor-dialog"><h3>${id?'Редактирование режима':'Новый режим поведения'}</h3>
@@ -1808,9 +1821,12 @@ async function editModeDefinition(character,id=null,forceGlobal=false) {
             const wasLocal=character?.localModes?.[modeId]&&!settings.modeDefinitions[modeId];
             settings.modeDefinitions[modeId]=def;
             if(wasLocal)delete character.localModes[modeId];
-        } else if(character)character.localModes[modeId]=def;
-        else return;
-        if(character&&ui.editCharacterId===character.id)ui.editMode=modeId;
+        } else if(character){
+            const inherited=settings.modeDefinitions[modeId];
+            if(inherited&&JSON.stringify(inherited)===JSON.stringify(def))delete character.localModes[modeId];
+            else character.localModes[modeId]=def;
+        } else return;
+        if(character&&ui.editCharacterId===character.id){ui.editMode=modeId;ui.promptOffset=PROMPTS_FIRST;}
     }
     finishModeChange();
 }
