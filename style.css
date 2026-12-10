@@ -614,3 +614,13 @@
 .ccm-global-mode-row.menu_button { display:flex; gap:8px; width:100%; text-align:left; }
 .ccm-global-mode-row strong { flex:1; }
 @media(max-width:370px){#ccm-panel .ccm-profile-hero{grid-template-columns:54px minmax(0,1fr) 30px;gap:6px;}#ccm-panel .ccm-mode-workspace > .ccm-box-heading h3{font-size:.92em;}}
+
+/* 2.6.1 — two-row icon shelf, horizontal scrolling only */
+.ccm-mode-editor-dialog .ccm-mode-icon-picker { min-width:0; max-width:100%; }
+.ccm-mode-editor-dialog .ccm-mode-icon-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.ccm-mode-editor-dialog .ccm-mode-icon-heading small { opacity:.75; white-space:nowrap; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid { display:grid!important; grid-template-columns:none!important; grid-template-rows:repeat(2,34px)!important; grid-auto-flow:column!important; grid-auto-columns:38px!important; gap:5px!important; width:100%; min-width:0; max-width:100%; padding:6px; margin-top:5px; box-sizing:border-box; border:1px solid var(--SmartThemeBorderColor,currentColor); border-radius:10px; overflow-x:auto!important; overflow-y:hidden!important; scrollbar-width:none!important; -ms-overflow-style:none; overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid::-webkit-scrollbar { display:none!important; width:0!important; height:0!important; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button { box-sizing:border-box!important; display:grid!important; place-items:center; width:38px!important; min-width:38px!important; max-width:38px!important; height:34px!important; min-height:34px!important; max-height:34px!important; margin:0!important; padding:0!important; font-size:15px; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button.active { outline:1px solid currentColor; outline-offset:-2px; }
+.ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
