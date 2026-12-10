@@ -555,3 +555,11 @@
 #ccm-panel .ccm-add-prompt-button.menu_button { min-height:35px; margin:8px 0 0; }
 #ccm-panel .ccm-box #ccm-starter-select { margin:0; width:100%; }
 @media(max-width:370px){#ccm-panel .ccm-library-v2.menu_button{grid-template-columns:45px minmax(0,1fr) 9px;gap:6px;padding:8px 6px;}#ccm-panel .ccm-library-avatar{width:45px;height:45px;}#ccm-panel .ccm-library-info .ccm-mode-stats{grid-template-columns:repeat(2,minmax(0,1fr));}#ccm-panel .ccm-profile-hero{grid-template-columns:54px minmax(0,1fr);gap:8px;}#ccm-panel .ccm-hero-avatar,#ccm-panel .ccm-hero-avatar .ccm-avatar{width:54px;height:54px;}}
+
+/* Long tag names stay on one line without stretching the profile card. */
+#ccm-panel .ccm-profile-tags > .ccm-chip,#ccm-panel .ccm-chip-wrap > .ccm-chip { min-width:0!important; max-width:100%!important; }
+#ccm-panel .ccm-profile-tags > .ccm-chip .ccm-chip-text,#ccm-panel .ccm-chip-wrap > .ccm-chip .ccm-chip-text { min-width:0!important; flex:0 1 auto!important; overflow:hidden!important; text-overflow:ellipsis!important; }
+#ccm-panel .ccm-profile-tags > .ccm-chip > i,#ccm-panel .ccm-chip-wrap > .ccm-chip > i { flex-shrink:0; }
+#ccm-panel .ccm-tag-chooser-content { min-width:0; }
+#ccm-panel .ccm-library-info .ccm-card-tags { min-width:0; }
+#ccm-panel .ccm-library-v2 .ccm-library-info .ccm-mode-stat > span { font-size:clamp(9px,2.4vw,10px)!important; }
