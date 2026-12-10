@@ -298,6 +298,7 @@ function migrateLegacyLocalStorage() {
         }
         if (settings.constructor.prompts.length) {
             settings.constructor.enabled = source.enabled !== false;
+            settings.constructor.maxInjectsPerTurn = null;
             settings.floating[floatingDeviceKey()].visible = legacy.showFloating !== false;
             notify('Старые активные промпты перенесены в общий конструктор');
         }
@@ -313,7 +314,7 @@ function loadSettings() {
     const stored = container[EXTENSION_KEY];
     settings = normalizeSettings(stored || DEFAULT_SETTINGS);
     const migrated = migrateLegacyLocalStorage();
-    const normalizationRequired = !stored || stored.version !== 3 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates;
+    const normalizationRequired = !stored || stored.version !== 3 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates || !Object.hasOwn(stored.constructor || {}, 'maxInjectsPerTurn') || (Array.isArray(stored.characters) && stored.characters.some(c => !Object.hasOwn(c || {}, 'maxInjectsPerTurn')));
     container[EXTENSION_KEY] = settings;
     settingsRevision++;
     if (normalizationRequired || migrated) queueSettingsSave();
@@ -1067,7 +1068,7 @@ function assignmentStatusText(assignment, character) {
 }
 
 function pickerHtml(available) {
-    return `<div class="ccm-picker-backdrop" data-action="close-picker"></div><section class="ccm-picker settingsSectionWrap" role="dialog" aria-modal="true" aria-label="Добавить персонажа в чат"><div class="ccm-section-head"><h3>Добавить персонажа</h3><button class="menu_button" data-action="close-picker" aria-label="Закрыть"><i class="fa-solid fa-xmark"></i></button></div><small>Выбери готовый пресет — он сразу появится в этом чате.</small><input type="search" class="text_pole" id="ccm-picker-search" placeholder="Поиск по имени или алиасу"><div class="ccm-picker-list">${available.map(c => `<button class="menu_button ccm-preset-row" data-action="attach" data-character-id="${escapeHtml(c.id)}" data-search="${escapeHtml((c.name+' '+c.alias).toLocaleLowerCase())}"><div><strong>${escapeHtml(c.name)}</strong><small>${MODES.reduce((n,m)=>n+promptCount(c,m),0)} промптов · ${limitText(c.maxInjectsPerTurn)}</small></div><i class="fa-solid fa-plus"></i></button>`).join('') || '<small>Нет свободных пресетов. Создай новый или импортируй файл.</small>'}</div><button class="menu_button ccm-wide" data-action="create-for-chat"><i class="fa-solid fa-plus"></i> Создать новый пресет</button><button class="menu_button ccm-wide" data-action="import-for-chat"><i class="fa-solid fa-file-import"></i> Импортировать пресет из файла</button></section>`;
+    return `<div class="ccm-picker-backdrop" data-action="close-picker"></div><section class="ccm-picker settingsSectionWrap" role="dialog" aria-modal="true" aria-label="Добавить персонажа в чат"><div class="ccm-section-head"><h3>Добавить персонажа</h3><button class="menu_button" data-action="close-picker" aria-label="Закрыть"><i class="fa-solid fa-xmark"></i></button></div><small>Выбери готовый пресет — он сразу появится в этом чате.</small><input type="search" class="text_pole" id="ccm-picker-search" aria-label="Поиск пресетов" placeholder="Поиск по имени или алиасу"><div class="ccm-picker-list">${available.map(c => `<button class="menu_button ccm-preset-row" data-action="attach" data-character-id="${escapeHtml(c.id)}" data-search="${escapeHtml((c.name+' '+c.alias).toLocaleLowerCase())}"><div><strong>${escapeHtml(c.name)}</strong><small>${MODES.reduce((n,m)=>n+promptCount(c,m),0)} промптов · ${limitText(c.maxInjectsPerTurn)}</small></div><i class="fa-solid fa-plus"></i></button>`).join('') || '<small>Нет свободных пресетов. Создай новый или импортируй файл.</small>'}</div><button class="menu_button ccm-wide" data-action="create-for-chat"><i class="fa-solid fa-plus"></i> Создать новый пресет</button><button class="menu_button ccm-wide" data-action="import-for-chat"><i class="fa-solid fa-file-import"></i> Импортировать пресет из файла</button></section>`;
 }
 
 function renderChatView() {
@@ -1216,7 +1217,19 @@ async function openPromptEditor(prompt, persist = true) {
     const field = (name, title, min, max, value, low, high) => `<div class="ccm-slider-field"><div class="ccm-slider-head"><label for="${id}-${name}-range"><strong>${title}</strong></label><input id="${id}-${name}-number" aria-label="${title}, число" class="text_pole" type="number" min="${min}" max="${max}" step="1" value="${value}"><small>${name === 'chance' ? '%' : '/ 10'}</small></div><input id="${id}-${name}-range" type="range" min="${min}" max="${max}" step="1" value="${value}"><div class="ccm-slider-labels"><small>${low}</small><small>${high}</small></div></div>`;
     const html = `<div id="${id}" class="ccm-prompt-editor"><h3>Редактирование промпта</h3><label class="checkbox_label"><input type="checkbox" data-field="enabled" ${draft.enabled ? 'checked' : ''}><span>Промпт включён</span></label><label>Название<input class="text_pole" data-field="label" maxlength="120" value="${escapeHtml(draft.label)}"></label><label>Инструкция для модели<textarea class="text_pole" data-field="text" rows="8">${escapeHtml(draft.text)}</textarea></label><small>Можно использовать {{char}} и {{user}}.</small>${field('strength','Сила влияния',1,10,draft.strength,'Лёгкий подтекст','Основной акцент')}<small>Определяет выраженность инструкции в ответе, а не шанс её выбора.</small>${field('chance','Шанс срабатывания',0,100,draft.chance,'Никогда','Всегда проходит проверку')}<small>Итоговый выбор учитывает лимит пресета.</small></div>`;
     const popup = new Popup(html, POPUP_TYPE.CONFIRM, '', {
-        wide: true, leftAlign: true, okButton: 'Сохранить', cancelButton: 'Отмена',
+        wide: true, leftAlign: true, allowVerticalScrolling: true, okButton: 'Сохранить', cancelButton: 'Отмена',
+        onClosing: (p) => {
+            if (p.result !== 1) return;
+            const root = document.getElementById(id);
+            if (!root) return;
+            draft.label = root.querySelector('[data-field="label"]').value;
+            draft.text = root.querySelector('[data-field="text"]').value;
+            draft.enabled = root.querySelector('[data-field="enabled"]').checked;
+            for (const [key,min,max] of [['strength',1,10],['chance',0,100]]) {
+                const value = document.getElementById(id+'-'+key+'-number').value;
+                if (value !== '') draft[key] = Math.round(clampNumber(value,min,max,draft[key]));
+            }
+        },
         onOpen: () => {
             const root = document.getElementById(id);
             if (!root) return;
