@@ -82,6 +82,8 @@ let managerPopup = null;
 let pickerOpen = false;
 let libraryTag = null;
 let tagEditMode = false;
+let librarySearch = '';
+let presetSettingsOpen = null;
 let lastInjection = null;
 let returnToChat = null;
 let characterIndexRevision = -1;
@@ -1037,7 +1039,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.5.1 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.5.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1127,7 +1129,7 @@ function helpButton(title, text) {
     return `<button type="button" class="menu_button ccm-help-button" data-action="help" data-help-title="${escapeHtml(title)}" data-help-text="${escapeHtml(text)}" aria-label="Справка: ${escapeHtml(title)}" title="${escapeHtml(title)}"><i class="fa-solid fa-circle-question" aria-hidden="true"></i></button>`;
 }
 function avatarHtml(character, extra = '') {
-    const avatar = normalizeAvatar(character.avatar);
+    const avatar = character.avatar;
     return `<span class="ccm-avatar ${extra}" aria-hidden="true">${avatar ? `<img src="${avatar}" alt="" loading="lazy" decoding="async" draggable="false">` : '<i class="fa-solid fa-user"></i>'}</span>`;
 }
 function tagPill(tag) {
@@ -1144,27 +1146,37 @@ function characterTagsHtml(character) {
 function modeStatsHtml(character) {
     return `<div class="ccm-mode-stats">${MODES.map(mode => `<span class="ccm-mode-stat" title="${MODE_LABELS[mode]}: ${character.modes[mode].length} всего, ${promptCount(character,mode)} включено с текстом"><i class="fa-solid ${MODE_ICONS[mode]}" aria-hidden="true"></i><span>${MODE_LABELS[mode]}</span><b>${character.modes[mode].length}</b></span>`).join('')}</div>`;
 }
+function tagButton(tag, action, attrs, active, suffix = '') {
+    return `<button type="button" class="ccm-chip ${active?'ccm-chip-selected':''}" data-action="${action}" ${attrs} aria-pressed="${active}" style="--ccm-tag-color:${normalizeTagColor(tag.color)}"><i class="ccm-tag-dot" aria-hidden="true"></i><span class="ccm-chip-text">${escapeHtml(tag.name)}</span>${suffix}</button>`;
+}
 function libraryTagsHtml() {
     const counts = new Map(settings.tags.map(t => [t.id,0]));
     for (const c of settings.characters) for (const id of c.tagIds) if (counts.has(id)) counts.set(id,counts.get(id)+1);
     if (libraryTag && !counts.has(libraryTag)) libraryTag = null;
-    const chips = settings.tags.map(t => `<button class="menu_button ccm-filter-tag ${libraryTag === t.id ? 'active' : ''}" data-action="${tagEditMode ? 'edit-tag' : 'filter-tag'}" data-tag-id="${escapeHtml(t.id)}" aria-label="${escapeHtml((tagEditMode?'Редактировать тег ':'Фильтр ')+t.name)}" aria-pressed="${libraryTag === t.id}">${tagPill(t)}<small>${counts.get(t.id)}</small>${tagEditMode?'<i class="fa-solid fa-pencil"></i>':''}</button>`).join('');
-    return `<section class="ccm-tag-section"><div class="ccm-tag-heading"><strong>Теги</strong>${helpButton('Теги библиотеки','Нажми на тег, чтобы отфильтровать библиотеку. Карандаш включает режим редактирования названий и цветов. Удаление тега не удаляет пресеты.')}<button class="menu_button fa-fw" data-action="toggle-tag-edit" aria-label="Настроить теги" title="Настроить теги" aria-pressed="${tagEditMode}"><i class="fa-solid ${tagEditMode?'fa-check':'fa-pencil'}"></i></button></div><div class="ccm-tag-scroll"><button class="menu_button ccm-filter-tag ${!libraryTag?'active':''}" data-action="filter-tag" data-tag-id="">Все <small>${settings.characters.length}</small></button>${chips}</div><button class="menu_button ccm-tag-add" data-action="new-tag"><i class="fa-solid fa-plus"></i> Создать тег</button></section>`;
+    const chips = settings.tags.map(t => tagButton(t,tagEditMode?'edit-tag':'filter-tag',`data-tag-id="${escapeHtml(t.id)}" title="${escapeHtml((tagEditMode?'Редактировать: ':'Фильтр: ')+t.name)}"`,libraryTag===t.id,`<b class="ccm-chip-count">${counts.get(t.id)}</b>${tagEditMode?'<i class="fa-solid fa-pencil" aria-hidden="true"></i>':''}`)).join('');
+    return `<section class="ccm-box ccm-tag-section"><div class="ccm-box-heading"><h3>Теги</h3>${helpButton('Теги библиотеки','Нажми на тег, чтобы отфильтровать библиотеку. Карандаш включает режим редактирования названий и цветов. Удаление тега не удаляет пресеты.')}<button class="menu_button ccm-icon-action" data-action="toggle-tag-edit" aria-label="Настроить теги" title="Настроить теги" aria-pressed="${tagEditMode}"><i class="fa-solid ${tagEditMode?'fa-check':'fa-pencil'}"></i></button></div><div class="ccm-chip-scroll"><button type="button" class="ccm-chip ccm-chip-all ${!libraryTag?'ccm-chip-selected':''}" data-action="filter-tag" data-tag-id="" aria-pressed="${!libraryTag}"><span class="ccm-chip-text">Все</span><b class="ccm-chip-count">${settings.characters.length}</b></button>${chips}<button type="button" class="ccm-chip ccm-chip-add" data-action="new-tag" title="Создать тег" aria-label="Создать тег"><i class="fa-solid fa-plus"></i></button></div></section>`;
 }
 function characterTagEditorHtml(character) {
-    return `<section class="ccm-character-tags-editor"><div class="ccm-tag-heading"><strong>Теги персонажа</strong>${helpButton('Теги персонажа','Нажми на тег, чтобы добавить или убрать его у этого пресета. Плюс создаёт новый тег и сразу назначает его персонажу.')}<button class="menu_button fa-fw" data-action="new-tag" data-character-id="${escapeHtml(character.id)}" title="Создать и добавить тег" aria-label="Создать и добавить тег"><i class="fa-solid fa-plus"></i></button></div><div class="ccm-tag-wrap">${settings.tags.map(t => `<button class="menu_button ccm-filter-tag ${character.tagIds.includes(t.id)?'active':''}" data-action="toggle-character-tag" data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}" aria-pressed="${character.tagIds.includes(t.id)}">${tagPill(t)}${character.tagIds.includes(t.id)?'<i class="fa-solid fa-check" aria-hidden="true"></i>':''}</button>`).join('') || '<span>Нет тегов</span>'}</div></section>`;
+    const selected = characterTags(character);
+    const assigned = selected.map(t=>tagButton(t,'toggle-character-tag',`data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}" title="Убрать тег ${escapeHtml(t.name)}"`,true,'<i class="fa-solid fa-xmark" aria-hidden="true"></i>')).join('');
+    const unassigned = settings.tags.filter(t=>!character.tagIds.includes(t.id));
+    return `<div class="ccm-profile-tags">${assigned}<details class="ccm-tag-chooser"><summary class="ccm-chip ccm-chip-add" title="Добавить тег" aria-label="Добавить тег"><i class="fa-solid fa-plus"></i></summary><div class="ccm-tag-chooser-content"><strong>Добавить тег</strong><div class="ccm-chip-wrap">${unassigned.map(t=>tagButton(t,'toggle-character-tag',`data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}"`,false)).join('') || '<small>Все теги добавлены</small>'}</div><button class="menu_button ccm-compact-button" data-action="new-tag" data-character-id="${escapeHtml(character.id)}"><i class="fa-solid fa-plus"></i> Создать тег</button></div></details></div>`;
 }
 function renderPresetList() {
     if (libraryTag && !settings.tags.some(t=>t.id===libraryTag)) libraryTag=null;
     const visible = libraryTag ? settings.characters.filter(c => c.tagIds.includes(libraryTag)) : settings.characters;
-    const rows = visible.map(character => `<button class="menu_button ccm-preset-row ccm-library-card" data-action="edit-character" data-character-id="${escapeHtml(character.id)}">
-        <div class="ccm-library-top">${avatarHtml(character)}<strong class="ccm-library-name" title="${escapeHtml(character.name)}">${escapeHtml(character.name)}</strong><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></div>
-        ${modeStatsHtml(character)}
-        <div class="ccm-library-bottom"><small><i class="fa-solid fa-sliders" aria-hidden="true"></i> ${limitText(character.maxInjectsPerTurn)}</small>${characterTagsHtml(character)}</div>
-    </button>`).join('');
+    const rows = visible.map(character => {
+        const searchable = (character.name+' '+character.alias+' '+characterTags(character).map(t=>t.name).join(' ')).toLocaleLowerCase();
+        return `<button type="button" class="menu_button ccm-library-card ccm-library-v2" data-action="edit-character" data-character-id="${escapeHtml(character.id)}" data-library-search="${escapeHtml(searchable)}" ${searchable.includes(librarySearch.trim().toLocaleLowerCase())?'':'hidden'}>
+            ${avatarHtml(character,'ccm-library-avatar')}
+            <div class="ccm-library-info"><strong class="ccm-library-name" title="${escapeHtml(character.name)}">${escapeHtml(character.name)}</strong>${characterTagsHtml(character)}${modeStatsHtml(character)}<small class="ccm-library-limit"><i class="fa-solid fa-sliders" aria-hidden="true"></i> ${limitText(character.maxInjectsPerTurn)}</small></div>
+            <i class="fa-solid fa-chevron-right ccm-library-arrow" aria-hidden="true"></i>
+        </button>`;
+    }).join('');
     return `<section class="ccm-library-heading"><div class="ccm-heading-line"><h2>Библиотека персонажей</h2>${helpButton('Библиотека персонажей','Пресеты доступны во всех чатах. Изменения применяются везде, где пресет прикреплён. Счётчики показывают общее количество промптов в каждом режиме.')}</div><div class="ccm-head-actions"><button class="menu_button menu_button_icon" data-action="import-profile"><i class="fa-solid fa-file-import"></i><span>Импорт</span></button><button class="menu_button menu_button_icon" data-action="add-character"><i class="fa-solid fa-plus"></i><span>Создать пресет</span></button><input id="ccm-profile-import-file" type="file" accept="application/json,.json" hidden></div></section>
         ${libraryTagsHtml()}
-        <div class="ccm-stack">${rows || (libraryTag?emptyHtml('Нет пресетов с этим тегом','Выбери другой тег или назначь этот тег персонажу.'):emptyHtml('Библиотека пуста','Создай персонажа и заполни хотя бы один режим.'))}</div>`;
+        <label class="ccm-library-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="ccm-library-search" class="text_pole" type="search" aria-label="Поиск в библиотеке" placeholder="Поиск в библиотеке..." value="${escapeHtml(librarySearch)}"></label>
+        <div class="ccm-stack ccm-library-list">${rows || (libraryTag?emptyHtml('Нет пресетов с этим тегом','Выбери другой тег или назначь этот тег персонажу.'):emptyHtml('Библиотека пуста','Создай персонажа и заполни хотя бы один режим.'))}</div><div id="ccm-library-no-results" ${visible.length && !visible.some(c=>(c.name+' '+c.alias+' '+characterTags(c).map(t=>t.name).join(' ')).toLocaleLowerCase().includes(librarySearch.trim().toLocaleLowerCase()))?'':'hidden'}>${emptyHtml('Ничего не найдено','Попробуй другое имя или тег.')}</div>`;
 }
 
 function promptRowHtml(prompt, scope) {
@@ -1186,21 +1198,24 @@ function renderCharacterEditor(character) {
     const prompts = character.modes[mode];
     const shown = prompts.slice(0, ui.promptOffset);
     const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="character">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
-    return `<section class="ccm-editor-head">
-        <button class="menu_button fa-fw" data-action="back-presets" aria-label="Назад" title="Назад"><i class="fa-solid fa-arrow-left"></i></button>
-        <label class="ccm-name-field"><small>Имя персонажа</small><input class="text_pole" id="ccm-character-name" maxlength="120" value="${escapeHtml(character.name)}"></label>
-        <button class="menu_button fa-fw" data-action="export-profile" data-character-id="${escapeHtml(character.id)}" aria-label="Экспортировать профиль" title="Экспорт профиля"><i class="fa-solid fa-file-export"></i></button>
-        <button class="menu_button fa-fw" data-action="delete-character" data-character-id="${escapeHtml(character.id)}" aria-label="Удалить персонажа" title="Удалить персонажа"><i class="fa-solid fa-trash"></i></button>
+    const cid = escapeHtml(character.id);
+    return `<div class="ccm-editor-layout">
+    <section class="ccm-editor-toolbar"><button class="menu_button ccm-icon-action" data-action="back-presets" aria-label="Назад" title="Назад"><i class="fa-solid fa-arrow-left"></i></button><h2>Редактор пресета</h2><button class="menu_button ccm-icon-action" data-action="export-profile" data-character-id="${cid}" aria-label="Экспортировать профиль" title="Экспорт профиля"><i class="fa-solid fa-file-export"></i></button><button class="menu_button ccm-icon-action" data-action="delete-character" data-character-id="${cid}" aria-label="Удалить персонажа" title="Удалить персонажа"><i class="fa-solid fa-trash"></i></button></section>
+    <section class="ccm-box ccm-profile-hero">
+        <div class="ccm-hero-avatar">${avatarHtml(character,'ccm-avatar-large')}<button class="menu_button ccm-icon-action ccm-avatar-edit-button" data-action="open-preset-settings" title="Изменить аватар" aria-label="Изменить аватар"><i class="fa-solid fa-pencil"></i></button></div>
+        <div class="ccm-hero-info"><h2 id="ccm-hero-name">${escapeHtml(character.name)}</h2>${characterTagEditorHtml(character)}</div>
     </section>
-    <section class="ccm-avatar-editor">${avatarHtml(character,'ccm-avatar-large')}<div><div class="ccm-heading-line"><strong>Аватар пресета</strong>${helpButton('Аватар пресета','Изображение видно в библиотеке, выборе пресетов и текущем чате. Оно автоматически обрезается по центру в квадрат и сжимается до 128 пикселей.')}</div><div class="ccm-avatar-actions"><button class="menu_button" data-action="upload-avatar" data-character-id="${escapeHtml(character.id)}"><i class="fa-solid fa-image"></i> ${character.avatar?'Заменить':'Загрузить'}</button>${character.avatar?`<button class="menu_button fa-fw" data-action="remove-avatar" data-character-id="${escapeHtml(character.id)}" title="Убрать аватар" aria-label="Убрать аватар"><i class="fa-solid fa-xmark"></i></button>`:''}</div><input id="ccm-avatar-file" data-character-id="${escapeHtml(character.id)}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden></div></section>
-    ${characterTagEditorHtml(character)}
-    <div class="ccm-heading-line"><label for="ccm-character-alias"><strong>Алиас для модели</strong></label>${helpButton('Алиас для модели','Уникальный идентификатор для смены режима. Латиница, цифры, дефис и подчёркивание. Создаётся автоматически.')}</div>
-    <div class="ccm-name-field ccm-alias-field"><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"></div>
-    ${limitField('ccm-character-limit', character.maxInjectsPerTurn)}
-    <div class="ccm-heading-line"><strong>Режимы поведения</strong>${helpButton('Режимы поведения','Выбери режим, затем нажми на строку промпта, чтобы изменить текст, название, силу и шанс срабатывания. Число показывает все промпты в режиме.')}</div>
-    <div class="ccm-mode-tabs">${MODES.map(item => `<button class="menu_button ccm-mode-tab ${item === mode ? 'active' : ''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${MODE_ICONS[item]}" aria-hidden="true"></i><span>${MODE_LABELS[item]}</span><b class="ccm-mode-count">${character.modes[item].length}</b></button>`).join('')}</div>
-    <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, `character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${MODE_LABELS[mode]} пока пусто`, 'Добавь конкретное поведение или правило для этого режима.')}</div>${more}
-    <button class="menu_button ccm-wide" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт в ${MODE_LABELS[mode]}</button>`;
+    <details class="ccm-box ccm-preset-settings" id="ccm-preset-settings" ${presetSettingsOpen===character.id?'open':''}>
+        <summary><i class="fa-solid fa-gear" aria-hidden="true"></i><strong>Настройки</strong><i class="fa-solid fa-chevron-down ccm-disclosure" aria-hidden="true"></i></summary>
+        <div class="ccm-settings-inner">
+            <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-image" aria-hidden="true"></i><h3>Аватар пресета</h3>${helpButton('Аватар пресета','Изображение видно в библиотеке, выборе пресетов и текущем чате. Оно обрезается в квадрат до 128 пикселей. Внешняя ссылка должна разрешать загрузку изображения браузером.')}</div><div class="ccm-avatar-source-grid"><button class="menu_button ccm-compact-button" data-action="upload-avatar" data-character-id="${cid}"><i class="fa-solid fa-folder-open"></i><span>Из файла</span></button><button class="menu_button ccm-compact-button" data-action="paste-avatar" data-character-id="${cid}"><i class="fa-solid fa-clipboard"></i><span>Из буфера</span></button><button class="menu_button ccm-compact-button" data-action="link-avatar" data-character-id="${cid}"><i class="fa-solid fa-link"></i><span>По ссылке</span></button>${character.avatar?`<button class="menu_button ccm-icon-action" data-action="remove-avatar" data-character-id="${cid}" title="Убрать аватар" aria-label="Убрать аватар"><i class="fa-solid fa-trash"></i></button>`:''}</div><input id="ccm-avatar-file" data-character-id="${cid}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden></section>
+            <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-id-card" aria-hidden="true"></i><h3>Основная информация</h3></div><label class="ccm-name-field" for="ccm-character-name"><small>Имя персонажа</small><input class="text_pole" id="ccm-character-name" maxlength="120" value="${escapeHtml(character.name)}"></label><div class="ccm-heading-line"><label for="ccm-character-alias">Алиас для модели</label>${helpButton('Алиас для модели','Уникальный идентификатор для смены режима. Латиница, цифры, дефис и подчёркивание. Создаётся автоматически.')}</div><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"></section>
+            <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-sliders" aria-hidden="true"></i><h3>Настройки инжектов</h3></div>${limitField('ccm-character-limit', character.maxInjectsPerTurn)}</section>
+        </div>
+    </details>
+    <section class="ccm-box ccm-modes-box"><div class="ccm-box-heading"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><h3>Режимы поведения</h3>${helpButton('Режимы поведения','Выбери режим, затем нажми на строку промпта, чтобы изменить текст, название, силу и шанс срабатывания. Число показывает все промпты в режиме.')}</div><div class="ccm-mode-tabs">${MODES.map(item => `<button class="menu_button ccm-mode-tab ${item===mode?'active':''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${MODE_ICONS[item]}" aria-hidden="true"></i><span>${MODE_LABELS[item]}</span><b class="ccm-mode-count">${character.modes[item].length}</b></button>`).join('')}</div></section>
+    <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list" aria-hidden="true"></i><h3>Промпты режима: ${MODE_LABELS[mode]}</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,`character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${MODE_LABELS[mode]} пока пусто`,'Добавь конкретное поведение или правило для этого режима.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт</button></section>
+    </div>`;
 }
 
 function renderPresetsView() {
@@ -1214,11 +1229,10 @@ function renderConstructorView() {
     const prompts = settings.constructor.prompts;
     const shown = prompts.slice(0, ui.constructorOffset);
     const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="constructor">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
-    return `<section class="ccm-section-head"><div><small>Для всех чатов</small><h3>Общие промпты</h3></div>${helpButton('Общие промпты','Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off. У каждого промпта есть собственный шанс, а у всего раздела — общий лимит.') }<label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled ? 'checked' : ''}><span>Включён</span></label></section>
-        ${limitField('ccm-global-limit', settings.constructor.maxInjectsPerTurn)}
-        <select class="text_pole" id="ccm-starter-select"><option value="">Добавить заготовку из старого менеджера…</option>${STARTER_PROMPTS.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('')}</select>
-        <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, 'constructor')).join('') || emptyHtml('Пока нет общих промптов', 'Добавь свой промпт или выбери заготовку выше.')}</div>${more}
-        <button class="menu_button ccm-wide" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button>`;
+    return `<div class="ccm-editor-layout"><section class="ccm-library-heading"><div class="ccm-heading-line"><h2>Общие промпты</h2>${helpButton('Общие промпты','Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off. У каждого промпта есть собственный шанс, а у всего раздела — общий лимит.')}</div></section>
+        <section class="ccm-box"><div class="ccm-box-heading"><i class="fa-solid fa-gear"></i><h3>Настройки</h3><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled?'checked':''}><span>Включён</span></label></div>${limitField('ccm-global-limit',settings.constructor.maxInjectsPerTurn)}</section>
+        <section class="ccm-box"><div class="ccm-box-heading"><i class="fa-solid fa-book"></i><h3>Готовые заготовки</h3></div><select class="text_pole" id="ccm-starter-select"><option value="">Выбрать заготовку…</option>${STARTER_PROMPTS.map(item=>`<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('')}</select></section>
+        <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list"></i><h3>Общие инструкции</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,'constructor')).join('') || emptyHtml('Пока нет общих промптов','Добавь свой промпт или выбери заготовку выше.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button></section></div>`;
 }
 
 function render() {
@@ -1243,6 +1257,8 @@ function render() {
     $('.ccm-nav [data-view]').removeClass('active').filter(`[data-view="${ui.view}"]`).addClass('active');
     const html = ui.view === 'presets' ? renderPresetsView() : ui.view === 'constructor' ? renderConstructorView() : renderChatView();
     content.innerHTML = html;
+    const disclosure = document.getElementById('ccm-preset-settings');
+    if (disclosure) { const id = ui.editCharacterId; disclosure.addEventListener('toggle', () => { if (disclosure.isConnected && ui.editCharacterId===id) presetSettingsOpen = disclosure.open ? id : null; }); }
     if (pickerOpen && ui.view === 'chat') document.getElementById('ccm-picker-search')?.focus();
     if (floating.visible) scheduleFloatingButtonPosition();
 }
@@ -1350,6 +1366,7 @@ function addCharacter() {
     settings.characters.push(character);
     ui.view = 'presets';
     ui.editCharacterId = character.id;
+    presetSettingsOpen = character.id;
     ui.editMode = 'flirt';
     ui.promptOffset = PROMPTS_FIRST;
     commitSettings();
@@ -1448,7 +1465,7 @@ async function importSettings(file) {
         if (envelope?.format !== EXPORT_FORMAT || envelope?.version !== 1 || !envelope.settings) throw new Error('Это не файл Character Chemistry версии 1');
         const chatStates = settings.chatStates;
         settings = normalizeSettings(envelope.settings);
-        libraryTag = null; tagEditMode = false;
+        libraryTag = null; tagEditMode = false; librarySearch = ''; presetSettingsOpen = null;
         pendingGeneration = null;
         // Importing a character library must never erase current chats' bindings.
         settings.chatStates = chatStates;
@@ -1490,7 +1507,7 @@ async function createForChat() {
     commitSettings();
     if (!attachCharacter(character.id, key)) return;
     returnToChat = key;
-    ui.view = 'presets'; ui.editCharacterId = character.id; ui.editMode = 'flirt'; ui.promptOffset = PROMPTS_FIRST;
+    ui.view = 'presets'; ui.editCharacterId = character.id; presetSettingsOpen = character.id; ui.editMode = 'flirt'; ui.promptOffset = PROMPTS_FIRST;
     render();
 }
 
@@ -1575,6 +1592,68 @@ async function makeAvatar(file) {
         return data;
     } finally { URL.revokeObjectURL(url); }
 }
+async function saveAvatarSource(character, file, owner) {
+    if (!character || !file) return;
+    try {
+        const data = await makeAvatar(file);
+        if (settings !== owner || findCharacter(character.id)!==character) return;
+        character.avatar=data; commitSettings(); render();
+    } catch (error) { notify(error.message || 'Не удалось сохранить аватар','error'); }
+}
+async function pasteAvatar(character) {
+    const owner = settings;
+    if (!character) return;
+    try {
+        if (navigator.clipboard?.read) {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+                const type = item.types.find(t=>/^image\/(?:jpeg|png|webp|gif)$/.test(t));
+                if (type) { await saveAvatarSource(character,await item.getType(type),owner); return; }
+            }
+        }
+    } catch { /* Browser permission or insecure origin: use native paste event. */ }
+    const id = uid('ccm-paste');
+    let blob = null;
+    const popup = new Popup(`<div id="${id}" class="ccm-prompt-editor"><h3>Вставить аватар</h3><p>Вставь скопированную картинку сюда (Ctrl+V / ⌘V или через меню вставки).</p><textarea class="text_pole" rows="3" aria-label="Поле для вставки изображения" placeholder="Вставь изображение"></textarea><small data-paste-status>Ожидание изображения</small></div>`,POPUP_TYPE.CONFIRM,'',{okButton:'Сохранить',cancelButton:'Отмена',onOpen:()=>{
+        const root=document.getElementById(id);
+        if(!root)return;
+        root.addEventListener('paste',event=>{
+            const item=[...(event.clipboardData?.items||[])].find(i=>i.kind==='file'&&/^image\/(?:jpeg|png|webp|gif)$/.test(i.type));
+            if(!item)return;
+            event.preventDefault(); blob=item.getAsFile();
+            root.querySelector('[data-paste-status]').textContent=blob?'Изображение готово':'Не удалось прочитать изображение';
+        });
+        root.querySelector('textarea').focus();
+    },onClosing:p=>{if(p.result===1&&!blob){notify('Сначала вставь изображение','warning');return false;}return true;}});
+    const result=await popup.show();
+    if(result===1||result===true) await saveAvatarSource(character,blob,owner);
+}
+async function linkAvatar(character) {
+    const owner=settings;
+    if(!character)return;
+    const value=await new Popup('Прямая ссылка на изображение (HTTPS или HTTP)',POPUP_TYPE.INPUT,'',{okButton:'Загрузить',cancelButton:'Отмена'}).show();
+    if(typeof value!=='string'||!value.trim()||settings!==owner)return;
+    try {
+        const url=new URL(value.trim());
+        if(!['https:','http:'].includes(url.protocol)||url.username||url.password)throw Error('Нужна обычная HTTP(S)-ссылка на изображение');
+        const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),15000);
+        let blob;
+        try {
+            const response=await fetch(url.href,{credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal});
+            if(!response.ok)throw Error('Сайт не отдал изображение');
+            const max=20*1024*1024;
+            if(Number(response.headers.get('content-length'))>max)throw Error('Изображение больше 20 МБ');
+            const type=(response.headers.get('content-type')||'').split(';')[0].trim();
+            if(!/^image\/(?:jpeg|png|webp|gif)$/.test(type))throw Error('Ссылка должна вести непосредственно на JPEG, PNG, WebP или GIF');
+            if(response.body?.getReader){
+                const reader=response.body.getReader(), chunks=[];let total=0;
+                try { while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max){await reader.cancel();throw Error('Изображение больше 20 МБ');}chunks.push(value);} } finally {reader.releaseLock();}
+                blob=new Blob(chunks,{type});
+            } else blob=await response.blob();
+        } finally {clearTimeout(timer);}
+        await saveAvatarSource(character,blob,owner);
+    } catch(error) {notify(error instanceof TypeError?'Сайт не разрешает загрузку по ссылке. Сохрани картинку или вставь из буфера.':error.message||'Не удалось загрузить изображение','error');}
+}
 function bindEvents() {
     $(document).off('.characterChemistryManager');
     $(globalThis).off('.characterChemistryManager');
@@ -1586,6 +1665,7 @@ function bindEvents() {
         returnToChat = null;
         ui.view = this.dataset.view;
         ui.editCharacterId = null;
+        presetSettingsOpen = null;
         render();
     });
     $(document).on('click.characterChemistryManager', '#ccm-extension-settings [data-action="open"]', showPanel);
@@ -1623,6 +1703,20 @@ function bindEvents() {
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="help"], .ccm-prompt-editor [data-action="help"]', function () {
         void new Popup(`<div class="ccm-help-dialog"><h3>${escapeHtml(this.dataset.helpTitle)}</h3><p>${escapeHtml(this.dataset.helpText)}</p></div>`, POPUP_TYPE.DISPLAY, '', {leftAlign:true,okButton:'Понятно'}).show();
     });
+    $(document).on('input.characterChemistryManager','#ccm-panel #ccm-library-search',function(){
+        librarySearch=this.value;
+        const term=librarySearch.trim().toLocaleLowerCase();
+        const cards=[...document.querySelectorAll('#ccm-panel [data-library-search]')];
+        for(const card of cards)card.hidden=!card.dataset.librarySearch.includes(term);
+        const empty=document.getElementById('ccm-library-no-results');
+        if(empty)empty.hidden=!cards.length||cards.some(c=>!c.hidden);
+    });
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="open-preset-settings"]',function(){
+        const details=document.getElementById('ccm-preset-settings');
+        if(details){details.open=true;presetSettingsOpen=ui.editCharacterId;details.scrollIntoView({block:'nearest'});}
+    });
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="paste-avatar"]',function(){void pasteAvatar(findCharacter(this.dataset.characterId));});
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="link-avatar"]',function(){void linkAvatar(findCharacter(this.dataset.characterId));});
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="toggle-tag-edit"]', function () { tagEditMode=!tagEditMode; render(); });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="filter-tag"]', function () { libraryTag=this.dataset.tagId || null; render(); });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="new-tag"]', function () { void editLibraryTag(null,this.dataset.characterId||null); });
@@ -1662,12 +1756,14 @@ function bindEvents() {
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="edit-character"]', function () {
         ui.view = 'presets';
         ui.editCharacterId = this.dataset.characterId;
+        presetSettingsOpen = null;
         ui.editMode = 'flirt';
         ui.promptOffset = PROMPTS_FIRST;
         render();
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="back-presets"]', function () {
         ui.editCharacterId = null;
+        presetSettingsOpen = null;
         if (returnToChat && returnToChat === chatStorageKey(getContext())) ui.view = 'chat';
         returnToChat = null;
         render();
@@ -1676,16 +1772,18 @@ function bindEvents() {
         const character = findCharacter(ui.editCharacterId);
         if (!character) return;
         character.name = this.value.slice(0, 120);
+        $('#ccm-hero-name').text(character.name || 'Без имени');
         scheduleCharacterNameSave();
     });
     $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-character-name', function () {
         const character = findCharacter(ui.editCharacterId);
         if (!character) return;
         character.name = this.value.trim() || 'Без имени';
+        this.value = character.name;
+        $('#ccm-hero-name').text(character.name);
         globalThis.clearTimeout(characterNameSaveTimer);
         characterNameSaveTimer = null;
         commitSettings();
-        render();
     });
     $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-character-alias', function () {
         const character = findCharacter(ui.editCharacterId);
@@ -1858,6 +1956,7 @@ jQuery(async () => {
             lastInjection = null;
             pickerOpen = false;
             returnToChat = null;
+            presetSettingsOpen = null;
             clearInjectedPrompt();
             ui.view = 'chat';
             ui.editCharacterId = null;
@@ -1883,7 +1982,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.5.1 ready');
+        console.log('[Character Chemistry] v2.5.2 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
