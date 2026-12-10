@@ -39,40 +39,6 @@ let pendingGeneration = null;
 const PROMPTS_FIRST = 30;
 const PROMPTS_MORE = 30;
 
-// Optional templates preserved from the original extension. Nothing is enabled automatically.
-const STARTER_PROMPTS = [
-    ['bdsm', 'БДСМ', '[FETISH: BDSM] {{char}} has interest in BDSM.'],
-    ['domination', 'Доминация', '[FETISH: Domination] {{char}} takes control.'],
-    ['masochism', 'Мазохизм', '[FETISH: Masochism] {{char}} enjoys pain.'],
-    ['bondage', 'Бондаж', '[FETISH: Bondage] {{char}} enjoys restraints.'],
-    ['brat_taming', 'Приручение', '[FETISH: Brat Taming] {{char}} provokes punishment.'],
-    ['freeuse', 'Freeuse', '[FETISH: Free Use] {{char}} available anytime.'],
-    ['humiliation', 'Унижение', '[FETISH: Humiliation] {{char}} enjoys degradation.'],
-    ['praise', 'Похвала', '[FETISH: Praise] {{char}} loves praise.'],
-    ['money', 'Фин. доминирование', '[FETISH: Financial dominance] {{char}} derives profound sexual and psychological pleasure from financially dominating their partner, which includes the mandatory purchase of expensive gifts, jewelry, or property. They must insist on the partner accepting large sums of money or having full financial reliance on them. The act of "gifting" is a core element of sexual arousal and control'],
-    ['daddy', 'Папочка', '[FETISH: Daddy] {{char}} enjoys daddy role.'],
-    ['lactation', 'Лактация', '[FETISH: Lactation] {{char}} has a lactation fetish and focuses on breast milk and nursing.'],
-    ['pregnancy', 'Беременность', '[FETISH: Pregnancy] {{char}} has a pregnancy fetish and focuses on the state of being pregnant and gravidity.'],
-    ['corruption', 'Развращение', '[FETISH: Corruption] {{char}} corrupts innocence.'],
-    ['public', 'Публичный', '[FETISH: Public] {{char}} enjoys public intimacy.'],
-    ['risk', 'Риск', '[FETISH: Risk] {{char}} craves discovery risk.'],
-    ['voyeurism', 'Вуайеризм', '[FETISH: Voyeurism] {{char}} watches others.'],
-    ['anal', 'Анал', '[FETISH: Anal] {{char}} enjoys anal.'],
-    ['hair', 'Волосы', '[FETISH: Long hair] {{char}} loves long hair on girls.'],
-    ['impact', 'Шлепки', '[FETISH: Impact] {{char}} enjoys spanking.'],
-    ['groping', 'Лапанье', '[FETISH: Groping] {{char}} touches constantly.'],
-    ['breasts', 'Грудь', '[FETISH: Breasts] {{char}} obsessed with big breasts.'],
-    ['foot', 'Ноги', '[FETISH: Foot] {{char}} enjoys feet.'],
-    ['blindfold', 'Повязка', '[FETISH: Blindfold] {{char}} enjoys blindfolds.'],
-    ['mirror', 'Зеркала', '[FETISH: Mirror] {{char}} watches in mirrors.'],
-    ['toys', 'Игрушки', '[FETISH: Toys] {{char}} uses toys.'],
-    ['roleplay', 'Ролеплей', '[FETISH: Roleplay] {{char}} enjoys roles.'],
-    ['petplay', 'Петплей', '[FETISH: Petplay] {{char}} enjoys pet play.'],
-    ['aftercare', 'Aftercare', '[FETISH: Aftercare] {{char}} gives aftercare.'],
-    ['dirty_talk', 'Грязные разговоры', '[FETISH: Dirty Talk] {{char}} talks dirty.'],
-    ['worship', 'Поклонение', '[FETISH: Worship] {{char}} worships partner.'],
-].map(([id, label, text]) => ({ id, label, text }));
-
 const DEFAULT_SETTINGS = {
     version: 4,
     enabled: true,
@@ -88,7 +54,6 @@ const DEFAULT_SETTINGS = {
     tags: [],
     chatStates: {}, // Per-chat recovery copy; authoritative state lives in chat metadata.
     constructor: { enabled: false, prompts: [], maxInjectsPerTurn: 2 },
-    legacyMigrated: false,
 };
 
 let settings;
@@ -99,6 +64,7 @@ let libraryTag = null;
 let tagEditMode = false;
 let librarySearch = '';
 let presetSettingsOpen = null;
+let globalSettingsOpen = false;
 let lastInjection = null;
 let returnToChat = null;
 let characterIndexRevision = -1;
@@ -315,7 +281,6 @@ function normalizeSettings(value) {
             maxInjectsPerTurn: normalizeLimit(source.constructor?.maxInjectsPerTurn),
             prompts: Array.isArray(source.constructor?.prompts) ? source.constructor.prompts.map(normalizePrompt) : [],
         },
-        legacyMigrated: source.legacyMigrated === true,
     };
 }
 
@@ -353,56 +318,15 @@ function flushCharacterNameSave() {
     commitSettings();
 }
 
-function legacyStrength(value) {
-    return value === 'low' ? 3 : value === 'high' ? 9 : 6;
-}
-
-function migrateLegacyLocalStorage() {
-    if (settings.legacyMigrated) return false;
-    settings.legacyMigrated = true;
-    try {
-        const raw = localStorage.getItem('fm_v2') || localStorage.getItem('fm');
-        if (!raw) return true;
-        const legacy = JSON.parse(raw);
-        const source = legacy.template || legacy;
-        const custom = Array.isArray(source.custom) ? source.custom : [];
-        const active = Array.isArray(source.active) ? source.active : [];
-        const overrides = legacy.overrides && typeof legacy.overrides === 'object' ? legacy.overrides : {};
-        const chance = clampNumber(source.chance, 0, 100, 70);
-        const strength = legacyStrength(source.intensity);
-        for (const key of active) {
-            const starter = STARTER_PROMPTS.find(item => item.id === key);
-            const own = custom.find(item => item.id === key);
-            if (!starter && !own) continue;
-            settings.constructor.prompts.push(normalizePrompt({
-                label: starter?.label || own.name,
-                text: overrides[key] || starter?.text || own.prompt,
-                chance,
-                strength,
-            }));
-        }
-        if (settings.constructor.prompts.length) {
-            settings.constructor.enabled = source.enabled !== false;
-            settings.constructor.maxInjectsPerTurn = null;
-            settings.floating[floatingDeviceKey()].visible = legacy.showFloating !== false;
-            notify('Старые активные промпты перенесены в общий конструктор');
-        }
-    } catch (error) {
-        console.warn('[Character Chemistry] Legacy migration skipped:', error);
-    }
-    return true;
-}
-
 function loadSettings() {
     const container = getSettingsContainer();
     if (!container) throw new Error('SillyTavern settings are unavailable');
     const stored = container[EXTENSION_KEY];
     settings = normalizeSettings(stored || DEFAULT_SETTINGS);
-    const migrated = migrateLegacyLocalStorage();
     const normalizationRequired = !stored || !Array.isArray(stored.tags) || stored.version !== 4 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates || !Object.hasOwn(stored.constructor || {}, 'maxInjectsPerTurn') || (Array.isArray(stored.characters) && stored.characters.some(c => !Object.hasOwn(c || {}, 'maxInjectsPerTurn')));
     container[EXTENSION_KEY] = settings;
     settingsRevision++;
-    if (normalizationRequired || migrated) queueSettingsSave();
+    if (normalizationRequired) queueSettingsSave();
 }
 
 function normalizeAssignments(value) {
@@ -1107,7 +1031,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.6.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.6.3 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1303,10 +1227,10 @@ function renderConstructorView() {
     const prompts = settings.constructor.prompts;
     const shown = prompts.slice(0, ui.constructorOffset);
     const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="constructor">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
-    return `<div class="ccm-editor-layout"><section class="ccm-library-heading"><div class="ccm-heading-line"><h2>Общие промпты</h2>${helpButton('Общие промпты','Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off. У каждого промпта есть собственный шанс, а у всего раздела — общий лимит.')}</div></section>
-        <section class="ccm-box"><div class="ccm-box-heading"><i class="fa-solid fa-gear"></i><h3>Настройки</h3><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled?'checked':''}><span>Включён</span></label></div>${limitField('ccm-global-limit',settings.constructor.maxInjectsPerTurn)}</section>
-        <section class="ccm-box"><div class="ccm-box-heading"><i class="fa-solid fa-book"></i><h3>Готовые заготовки</h3></div><select class="text_pole" id="ccm-starter-select"><option value="">Выбрать заготовку…</option>${STARTER_PROMPTS.map(item=>`<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('')}</select></section>
-        <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list"></i><h3>Общие инструкции</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,'constructor')).join('') || emptyHtml('Пока нет общих промптов','Добавь свой промпт или выбери заготовку выше.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button></section></div>`;
+    return `<div class="ccm-editor-layout">
+        <section class="ccm-library-heading ccm-global-heading"><div class="ccm-heading-line"><h2>Общие промпты</h2>${helpButton('Общие промпты','Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off. У каждого промпта есть собственный шанс, а у всего раздела — общий лимит.')}<button type="button" class="menu_button ccm-icon-action ccm-global-gear ${globalSettingsOpen?'active':''}" data-action="toggle-global-settings" title="Настройки общих промптов" aria-label="Настройки общих промптов" aria-controls="ccm-global-settings" aria-expanded="${globalSettingsOpen}"><i class="fa-solid fa-gear"></i></button></div></section>
+        <section class="ccm-box ccm-global-settings" id="ccm-global-settings" ${globalSettingsOpen?'':'hidden'}><div class="ccm-box-heading"><h3>Настройки</h3><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled?'checked':''}><span>Включён</span></label></div>${limitField('ccm-global-limit',settings.constructor.maxInjectsPerTurn)}<button type="button" class="menu_button ccm-compact-button ccm-global-clear" data-action="clear-global-prompts" ${prompts.length?'':'disabled'}><i class="fa-solid fa-trash"></i> Удалить все общие промпты</button></section>
+        <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list"></i><h3>Общие инструкции</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,'constructor')).join('') || emptyHtml('Пока нет общих промптов','Добавь свой промпт.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button></section></div>`;
 }
 
 function render() {
@@ -1347,7 +1271,7 @@ function showPanel() {
         leftAlign: true,
         allowVerticalScrolling: false,
         onOpen: () => render(),
-        onClose: () => { flushCharacterNameSave(); pickerOpen = false; managerPopup = null; },
+        onClose: () => { flushCharacterNameSave(); pickerOpen = false; globalSettingsOpen = false; managerPopup = null; },
     });
     void managerPopup.show();
 }
@@ -1549,7 +1473,6 @@ async function importSettings(file) {
         pendingGeneration = null;
         // Importing a character library must never erase current chats' bindings.
         settings.chatStates = chatStates;
-        settings.legacyMigrated = true;
         ui = { view: 'chat', editCharacterId: null, editMode: 'flirt', promptOffset: PROMPTS_FIRST, constructorOffset: PROMPTS_FIRST };
         commitSettings();
         clearInjectedPrompt();
@@ -1877,6 +1800,7 @@ function bindEvents() {
         pickerOpen = false;
         returnToChat = null;
         ui.view = this.dataset.view;
+        globalSettingsOpen = false;
         ui.editCharacterId = null;
         presetSettingsOpen = null;
         render();
@@ -2126,6 +2050,24 @@ function bindEvents() {
         clearInjectedPrompt();
         render();
     });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="toggle-global-settings"]', function () {
+        globalSettingsOpen = !globalSettingsOpen;
+        const box=document.getElementById('ccm-global-settings');
+        if(box)box.hidden=!globalSettingsOpen;
+        this.setAttribute('aria-expanded',String(globalSettingsOpen));
+        this.classList.toggle('active',globalSettingsOpen);
+    });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="clear-global-prompts"]', async function () {
+        const owner=settings, list=settings.constructor.prompts, count=list.length;
+        if(!count)return;
+        const confirmed=await Popup.show.confirm('Удалить все общие промпты?', 'Будут безвозвратно удалены все '+count+' общих промптов. Пресеты персонажей и их промпты останутся нетронутыми.', {okButton:'Удалить всё',cancelButton:'Отмена'});
+        if(!confirmed||settings!==owner||settings.constructor.prompts!==list)return;
+        list.splice(0,list.length);
+        settings.constructor.enabled=false;
+        ui.constructorOffset=PROMPTS_FIRST;
+        commitSettings();clearInjectedPrompt();render();
+        notify('Все общие промпты удалены');
+    });
     $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-constructor-enabled', function () {
         settings.constructor.enabled = this.checked;
         commitSettings();
@@ -2134,13 +2076,6 @@ function bindEvents() {
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="add-constructor-prompt"]', async function () {
         await createPrompt(settings.constructor.prompts, { label: 'Новый общий промпт', text: '', chance: 70, strength: 5 });
-    });
-    $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-starter-select', async function () {
-        const id = String(this.value || '');
-        this.value = '';
-        const starter = STARTER_PROMPTS.find(item => item.id === id);
-        if (!starter) return;
-        await createPrompt(settings.constructor.prompts, { label: starter.label, text: starter.text, chance: 70, strength: 6 });
     });
     $(document).on('change.characterChemistryManager', '#ccm-panel .ccm-prompt-row [data-field="enabled"]', function () {
         const card = this.closest('.ccm-prompt-row');
