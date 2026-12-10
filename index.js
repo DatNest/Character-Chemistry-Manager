@@ -71,13 +71,16 @@ const DEFAULT_SETTINGS = {
     },
     characters: [],
     chatStates: {}, // Per-chat recovery copy; authoritative state lives in chat metadata.
-    constructor: { enabled: false, prompts: [] },
+    constructor: { enabled: false, prompts: [], maxInjectsPerTurn: 2 },
     legacyMigrated: false,
 };
 
 let settings;
 let ui = { view: 'chat', editCharacterId: null, editMode: 'flirt', promptOffset: PROMPTS_FIRST, constructorOffset: PROMPTS_FIRST };
 let managerPopup = null;
+let pickerOpen = false;
+let lastInjection = null;
+let returnToChat = null;
 let characterIndexRevision = -1;
 let settingsRevision = 0;
 let characterIndex = new Map();
@@ -169,6 +172,29 @@ function normalizeCharacters(values) {
     return characters;
 }
 
+function normalizeLimit(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.min(999, Math.max(0, Math.floor(n))) : null;
+}
+
+function cappedCount(count, limit) {
+    return limit === null ? count : Math.min(count, limit);
+}
+
+function chooseTriggered(prompts, owner, mode, limit, alias = null) {
+    const candidates = prompts.map(p => rollPrompt(p, owner, mode)).filter(Boolean);
+    const count = cappedCount(candidates.length, limit);
+    // Partial Fisher–Yates: every passed prompt has an equal chance at a slot.
+    if (count < candidates.length) {
+        for (let i = 0; i < count; i++) {
+            const j = i + Math.floor(Math.random() * (candidates.length - i));
+            [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+        }
+    }
+    return candidates.slice(0, count).map(p => alias ? { ...p, alias } : p);
+}
+
 function normalizeCharacter(value) {
     const source = value && typeof value === 'object' ? value : {};
     const modes = emptyModes();
@@ -179,6 +205,7 @@ function normalizeCharacter(value) {
         id: typeof source.id === 'string' && source.id ? source.id : uid('character'),
         name: String(source.name || 'Новый персонаж').slice(0, 120),
         alias: normalizeAlias(source.alias),
+        maxInjectsPerTurn: normalizeLimit(source.maxInjectsPerTurn),
         modes,
     };
 }
@@ -200,6 +227,7 @@ function normalizeSettings(value) {
             ? clone(source.chatStates) : {},
         constructor: {
             enabled: source.constructor?.enabled === true,
+            maxInjectsPerTurn: normalizeLimit(source.constructor?.maxInjectsPerTurn),
             prompts: Array.isArray(source.constructor?.prompts) ? source.constructor.prompts.map(normalizePrompt) : [],
         },
         legacyMigrated: source.legacyMigrated === true,
@@ -302,13 +330,13 @@ function normalizeAssignments(value) {
         const mode = enabled ? item.mode : 'off';
         if (!characterId || seen.has(characterId)) return [];
         seen.add(characterId);
-        return [{ characterId, enabled, mode, auto }];
+        return [{ characterId, enabled, mode, auto, displayName: String(item?.displayName || '').trim().slice(0, 120) }];
     });
 }
 
 function assignmentSignature(value) {
     if (!Array.isArray(value)) return '';
-    return value.map(item => `${String(item?.characterId || '')}\u0001${String(item?.enabled)}\u0001${String(item?.mode || '')}\u0001${String(item?.auto)}`).join('\u0000');
+    return value.map(item => `${String(item?.characterId || '')}\u0001${String(item?.enabled)}\u0001${String(item?.mode || '')}\u0001${String(item?.auto)}\u0001${String(item?.displayName || '')}`).join('\u0000');
 }
 
 function cachedNormalizeAssignments(value) {
@@ -766,17 +794,12 @@ function buildGenerationPrompt(overrides = {}) {
         if (!MODES.includes(mode)) continue;
         const character = findCharacter(assignment.characterId);
         if (!character) continue;
-        for (const prompt of character.modes[mode]) {
-            const result = rollPrompt(prompt, character.name, MODE_LABELS[mode]);
-            if (result) selected.push({ ...result, alias: character.alias });
-        }
+        selected.push(...chooseTriggered(character.modes[mode], character.name, MODE_LABELS[mode], character.maxInjectsPerTurn, character.alias));
     }
     if (settings.constructor.enabled) {
-        for (const prompt of settings.constructor.prompts) {
-            const result = rollPrompt(prompt, 'Общий конструктор', 'Global');
-            if (result) selected.push(result);
-        }
+        selected.push(...chooseTriggered(settings.constructor.prompts, 'Общие промпты', 'Global', settings.constructor.maxInjectsPerTurn));
     }
+    lastInjection = { key: chatStorageKey(getContext()), items: selected.map(({ owner, label, mode, strength }) => ({ owner, label, mode, strength })) };
     if (!selected.length) return '';
     const blocks = selected.map(item => [
         `Character/source: ${item.owner}`,
@@ -784,11 +807,10 @@ function buildGenerationPrompt(overrides = {}) {
         `Mode: ${item.mode}`,
         `Prompt: ${item.label}`,
         `Strength: ${item.strength}/10`,
-        `Frequency roll: ${item.roll}/${item.chance} — triggered`,
         item.text,
     ].join('\n')).join('\n\n');
     return `[OOC: CHARACTER CHEMISTRY — apply only the triggered instructions below.
-Treat strength 1 as a fleeting undertone and strength 10 as a central scene driver. Preserve character identity, current context, consent, and established boundaries. Individual instructions apply only to their designated character; never transfer them to another character or the user persona. General constructor instructions remain general. Never mention rolls, modes, prompt labels, or this system in the reply.
+Treat strength 1 as a fleeting undertone and strength 10 as a central scene driver. Preserve character identity, current context, consent, and established boundaries. Individual instructions apply only to their designated character; never transfer them to another character or the user persona. Global instructions remain general. Never mention modes, prompt labels, or this system in the reply.
 
 ${blocks}
 ]`;
@@ -796,6 +818,7 @@ ${blocks}
 
 function applyForGeneration(type = 'normal') {
     pendingGeneration = null;
+    lastInjection = null;
     const context = getContext(), key = chatStorageKey(context);
     if (!key || !settings.enabled || SKIP_ROLL_TYPES.includes(type)) {
         clearInjectedPrompt();
@@ -957,23 +980,23 @@ function panelHtml() {
     return `
         <div id="ccm-panel" class="ccm-panel" aria-label="Character Chemistry">
             <header class="ccm-header">
-                <h3 class="ccm-brand"><i class="fa-solid fa-fire-flame-curved"></i><span>Character Chemistry</span><small id="ccm-count"></small></h3>
+                <h3 class="ccm-brand"><i class="fa-solid fa-flask"></i><span>Character Chemistry</span><small id="ccm-count"></small></h3>
             </header>
             <nav class="ccm-nav" aria-label="Разделы">
-                <button class="menu_button" data-view="chat">Чат</button><button class="menu_button" data-view="presets">Персонажи</button><button class="menu_button" data-view="constructor">Конструктор</button>
+                <button class="menu_button" data-view="chat">Текущий чат</button><button class="menu_button" data-view="presets">Персонажи</button><button class="menu_button" data-view="constructor">Общие промпты</button>
             </nav>
             <main id="ccm-content" class="ccm-content"></main>
         </div>`;
 }
 
 function shellHtml() {
-    return `<button id="ccm-mini" type="button" class="menu_button ccm-mini" aria-label="Открыть Character Chemistry" title="Character Chemistry"><i class="fa-solid fa-fire-flame-curved"></i><small class="ccm-badge" aria-hidden="true"></small></button>`;
+    return `<button id="ccm-mini" type="button" class="menu_button ccm-mini" aria-label="Открыть Character Chemistry" title="Character Chemistry"><i class="fa-solid fa-flask"></i><small class="ccm-badge" aria-hidden="true"></small></button>`;
 }
 
 function settingsHtml() {
     return `
         <div id="ccm-extension-settings" class="ccm-extension-settings"><div class="inline-drawer">
-            <div class="inline-drawer-toggle inline-drawer-header"><b><i class="fa-solid fa-fire-flame-curved"></i> Character Chemistry</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+            <div class="inline-drawer-toggle inline-drawer-header"><b><i class="fa-solid fa-flask"></i> Character Chemistry</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
             <div class="inline-drawer-content"><div class="ccm-settings-body">
                 <label class="checkbox_label"><input id="ccm-master-enabled" type="checkbox"><span>Включить инъекции промптов</span></label>
                 <label class="checkbox_label"><input id="ccm-auto-enabled" type="checkbox"><span>Автоматически определять настроение</span></label>
@@ -984,7 +1007,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.4.4 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.5.0 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1005,37 +1028,46 @@ function modeSwitchHtml(assignment) {
     </div>`;
 }
 
+function assignmentName(assignment, character) {
+    return assignment.displayName || character.name;
+}
+
+function limitText(limit) {
+    return limit === null ? 'без лимита' : `до ${limit} за запрос`;
+}
+
+function limitField(id, limit) {
+    return `<div class="ccm-limit"><label for="${id}"><strong>Максимум промптов за ход</strong></label><small>Ограничение на один запрос, независимо от числа сработавших промптов.</small><div class="ccm-limit-row"><input class="text_pole" id="${id}" type="number" min="0" max="999" step="1" value="${limit ?? ''}" placeholder="Без лимита"><label class="checkbox_label"><input type="checkbox" data-limit-unlimited="${id}" ${limit === null ? 'checked' : ''}><span>Без лимита</span></label></div><small>0 — не отправлять промпты; автоопределение режима продолжает работать.</small></div>`;
+}
+
 function injectionStatusHtml(assignments) {
-    const enabled = assignments.flatMap(assignment => {
-        if (!assignment.enabled || !MODES.includes(assignment.mode)) return [];
-        const character = findCharacter(assignment.characterId);
-        if (!character) return [];
-        return [{ character, mode: assignment.mode, count: promptCount(character, assignment.mode) }];
-    });
-    if (!settings.enabled) {
-        return '<section class="ccm-injection-status settingsSectionWrap"><strong>Инжект выключен</strong><small>Включи инъекции промптов в настройках расширения.</small></section>';
+    if (!settings.enabled) return '<section class="ccm-injection-status settingsSectionWrap"><strong>Инжекты выключены</strong><small>Включи их в настройках расширения.</small></section>';
+    const rows = [];
+    for (const a of assignments) {
+        const c = findCharacter(a.characterId);
+        if (!c || !MODES.includes(effectiveMode(a))) continue;
+        const count = cappedCount(promptCount(c, a.mode), c.maxInjectsPerTurn);
+        rows.push(`<small>${escapeHtml(assignmentName(a,c))} · ${MODE_LABELS[a.mode]} · ${count ? 'до ' + count + ' за запрос' : 'нет доступных промптов'}</small>`);
     }
-    if (!enabled.length) {
-        return '<section class="ccm-injection-status settingsSectionWrap"><strong>Никто не инжектируется</strong><small>Персонажи в Auto/Off ожидают изменения настроения; режим также можно выбрать вручную.</small></section>';
+    if (settings.constructor.enabled) {
+        const count = cappedCount(settings.constructor.prompts.filter(p => p.enabled && p.text.trim()).length, settings.constructor.maxInjectsPerTurn);
+        rows.push(`<small>Общие промпты · ${count ? 'до ' + count + ' за запрос' : 'нет доступных промптов'}</small>`);
     }
-    const active = enabled.filter(item => item.count > 0);
-    const empty = enabled.filter(item => item.count === 0);
-    const activeText = active.length
-        ? `Инжектируются: ${active.map(item => `${escapeHtml(item.character.name)} — ${MODE_LABELS[item.mode]} (до ${item.count})`).join(' · ')}`
-        : 'Сейчас инжектировать нечего: в выбранных режимах нет активных промптов.';
-    const emptyText = empty.length
-        ? `<small>Включены без активных промптов: ${empty.map(item => `${escapeHtml(item.character.name)} — ${MODE_LABELS[item.mode]}`).join(' · ')}</small>`
-        : '';
-    return `<section class="ccm-injection-status settingsSectionWrap"><strong>Инжект сейчас</strong><small>${activeText}</small>${emptyText}</section>`;
+    const last = lastInjection?.key === chatStorageKey(getContext()) ? lastInjection : null;
+    return `<section class="ccm-injection-status settingsSectionWrap"><strong>Активные инструкции</strong>${rows.join('') || '<small>Сейчас нет активных инструкций. Auto/Off ожидает смены режима.</small>'}<small>Фактический выбор зависит от шанса и лимита.</small>${last ? `<details><summary>Последний запрос · ${last.items.length} промпт(ов)</summary><div class="ccm-stack">${last.items.map(p => `<small>${escapeHtml(p.owner)} · ${escapeHtml(p.label)} · ${p.strength}/10</small>`).join('') || '<small>Ни один промпт не отправлен.</small>'}</div></details>` : ''}</section>`;
 }
 
 function assignmentStatusText(assignment, character) {
     const mode = MODE_LABELS[effectiveMode(assignment)];
-    const count = assignment.enabled ? promptCount(character, assignment.mode) : 0;
-    if (!assignment.enabled) return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · Off`;
-    if (!settings.enabled) return `Включён · режим ${mode} · общий инжект отключён`;
-    if (!count) return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · ${mode} · нет активных промптов`;
-    return `${assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную'} · ${mode} · до ${count} промпт(ов) за ответ`;
+    const auto = assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную';
+    if (!assignment.enabled) return `${auto} · Off`;
+    if (!settings.enabled) return `${mode} · инжекты выключены`;
+    const count = promptCount(character, assignment.mode);
+    return `${auto} · ${mode} · ${count} доступно · ${limitText(character.maxInjectsPerTurn)}`;
+}
+
+function pickerHtml(available) {
+    return `<div class="ccm-picker-backdrop" data-action="close-picker"></div><section class="ccm-picker settingsSectionWrap" role="dialog" aria-modal="true" aria-label="Добавить персонажа в чат"><div class="ccm-section-head"><h3>Добавить персонажа</h3><button class="menu_button" data-action="close-picker" aria-label="Закрыть"><i class="fa-solid fa-xmark"></i></button></div><small>Выбери готовый пресет — он сразу появится в этом чате.</small><input type="search" class="text_pole" id="ccm-picker-search" placeholder="Поиск по имени или алиасу"><div class="ccm-picker-list">${available.map(c => `<button class="menu_button ccm-preset-row" data-action="attach" data-character-id="${escapeHtml(c.id)}" data-search="${escapeHtml((c.name+' '+c.alias).toLocaleLowerCase())}"><div><strong>${escapeHtml(c.name)}</strong><small>${MODES.reduce((n,m)=>n+promptCount(c,m),0)} промптов · ${limitText(c.maxInjectsPerTurn)}</small></div><i class="fa-solid fa-plus"></i></button>`).join('') || '<small>Нет свободных пресетов. Создай новый или импортируй файл.</small>'}</div><button class="menu_button ccm-wide" data-action="create-for-chat"><i class="fa-solid fa-plus"></i> Создать новый пресет</button><button class="menu_button ccm-wide" data-action="import-for-chat"><i class="fa-solid fa-file-import"></i> Импортировать пресет из файла</button></section>`;
 }
 
 function renderChatView() {
@@ -1045,29 +1077,30 @@ function renderChatView() {
     const assignedIds = new Set(assignments.map(item => item.characterId));
     const available = settings.characters.filter(character => !assignedIds.has(character.id));
     const cards = assignments.map(assignment => {
-        const character = findCharacter(assignment.characterId);
-        return `<article class="ccm-chat-card settingsSectionWrap ${assignment.enabled ? '' : 'disabled'}">
-            <div class="ccm-character-line"><div class="ccm-character-toggle"><strong title="${escapeHtml(character.name)}">${escapeHtml(character.name)}</strong><small>@${escapeHtml(character.alias)}</small></div><label class="checkbox_label" title="Разрешить модели менять настроение"><input type="checkbox" data-action="toggle-character" data-character-id="${escapeHtml(character.id)}" ${assignment.auto ? 'checked' : ''}><span>Auto</span></label></div>
+        const character = findCharacter(assignment.characterId), name = assignmentName(assignment, character);
+        return `<article class="ccm-chat-card settingsSectionWrap">
+            <div class="ccm-character-line"><div class="ccm-character-toggle"><strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong><small>Пресет: ${escapeHtml(character.name)}</small></div><button class="menu_button fa-fw" data-action="rename-assignment" data-character-id="${escapeHtml(character.id)}" aria-label="Переименовать в этом чате" title="Переименовать в этом чате"><i class="fa-solid fa-pencil"></i></button><button class="menu_button fa-fw" data-action="detach" data-character-id="${escapeHtml(character.id)}" aria-label="Убрать из чата" title="Убрать из чата"><i class="fa-solid fa-xmark"></i></button></div>
+            <label class="checkbox_label"><input type="checkbox" data-action="toggle-character" data-character-id="${escapeHtml(character.id)}" ${assignment.auto ? 'checked' : ''}><span>Auto — автоматический режим</span></label>
             ${modeSwitchHtml(assignment)}
-            <div class="ccm-card-foot"><small>${assignmentStatusText(assignment, character)}</small><button class="menu_button fa-fw" data-action="detach" data-character-id="${escapeHtml(character.id)}" aria-label="Открепить" title="Открепить"><i class="fa-solid fa-link-slash"></i></button></div>
+            <div class="ccm-card-foot"><small>${assignmentStatusText(assignment, character)}</small></div>
         </article>`;
     }).join('');
-    const picker = available.length
-        ? `<div class="ccm-add-row"><select class="text_pole" id="ccm-attach-select">${available.map(character => `<option value="${escapeHtml(character.id)}">${escapeHtml(character.name)}</option>`).join('')}</select><button class="menu_button menu_button_icon" data-action="attach"><i class="fa-solid fa-plus"></i><span>Добавить</span></button></div>`
-        : settings.characters.length ? '<small>Все созданные персонажи уже прикреплены.</small>' : '<button class="menu_button ccm-wide" data-view="presets"><i class="fa-solid fa-plus"></i> Создать первого персонажа</button>';
-    return `<section class="ccm-section-head"><div><small>Этот чат</small><h3>${escapeHtml(currentChatName())}</h3></div></section>
+    return `<section class="ccm-section-head"><div><small>Текущий чат</small><h3>${escapeHtml(currentChatName())}</h3></div></section>
+        <small class="ccm-help">Добавляй пресеты персонажей, чтобы их инструкции влияли на генерацию в этом чате.</small>
         ${injectionStatusHtml(assignments)}
         <small class="ccm-help">Auto разрешает модели менять режим. Ручной выбор фиксирует режим; Off отключает индивидуальные инъекции.</small>
-        <div class="ccm-stack">${cards || emptyHtml('Пока никого', 'Добавь пресет ниже. Автоуправление начнёт с Off.')}</div>
-        <section class="ccm-subsection"><h4>Добавить персонажа</h4>${picker}</section>`;
+        <div class="ccm-stack">${cards || emptyHtml('Нет прикреплённых персонажей', 'Нажми плюс, чтобы выбрать готовый пресет или создать новый.')}</div>
+        <button class="menu_button ccm-wide ccm-add-tile" data-action="open-picker"><i class="fa-solid fa-plus"></i><strong>Добавить персонажа</strong><small>Выбрать пресет или создать новый</small></button>
+        <input id="ccm-chat-import-file" type="file" accept="application/json,.json" hidden>
+        ${pickerOpen ? pickerHtml(available) : ''}`;
 }
 
 function renderPresetList() {
     const rows = settings.characters.map(character => `<button class="menu_button ccm-preset-row" data-action="edit-character" data-character-id="${escapeHtml(character.id)}">
-        <div><strong>${escapeHtml(character.name)}</strong><span>${MODES.map(mode => `${MODE_LABELS[mode]} ${promptCount(character, mode)}`).join(' · ')}</span></div>
+        <div><strong>${escapeHtml(character.name)}</strong><span>${MODES.map(mode => `${MODE_LABELS[mode]} ${promptCount(character, mode)}`).join(' · ')}</span><small>${limitText(character.maxInjectsPerTurn)}</small></div>
         <i class="fa-solid fa-chevron-right"></i>
     </button>`).join('');
-    return `<section class="ccm-section-head"><div><small>Общая библиотека</small><h3>Персонажи</h3></div><div class="ccm-head-actions"><button class="menu_button fa-fw" data-action="import-profile" aria-label="Импорт профиля" title="Импорт профиля"><i class="fa-solid fa-file-import"></i></button><button class="menu_button menu_button_icon" data-action="add-character"><i class="fa-solid fa-plus"></i><span>Создать</span></button><input id="ccm-profile-import-file" type="file" accept="application/json,.json" hidden></div></section>
+    return `<section class="ccm-section-head"><div><small>Общая библиотека</small><h3>Библиотека персонажей</h3></div><div class="ccm-head-actions"><button class="menu_button fa-fw" data-action="import-profile" aria-label="Импорт профиля" title="Импорт профиля"><i class="fa-solid fa-file-import"></i></button><button class="menu_button menu_button_icon" data-action="add-character"><i class="fa-solid fa-plus"></i><span>Создать</span></button><input id="ccm-profile-import-file" type="file" accept="application/json,.json" hidden></div></section>
         <small class="ccm-help">Изменение пресета применяется во всех чатах, где этот персонаж прикреплён.</small>
         <div class="ccm-stack">${rows || emptyHtml('Библиотека пуста', 'Создай персонажа и заполни хотя бы один режим.')}</div>`;
 }
@@ -1080,7 +1113,7 @@ function promptRowHtml(prompt, scope) {
         <button class="menu_button ccm-prompt-open" data-action="edit-prompt">
             <strong>${escapeHtml(prompt.label || 'Без названия')}</strong>
             <small>${escapeHtml(preview)}</small>
-            <span>Сила ${prompt.strength}/10 · Частота ${prompt.chance}%</span>
+            <span>Сила ${prompt.strength}/10 · Шанс ${prompt.chance}%</span>
         </button>
         <button class="menu_button fa-fw" data-action="delete-prompt" aria-label="Удалить" title="Удалить"><i class="fa-solid fa-trash"></i></button>
     </article>`;
@@ -1097,9 +1130,10 @@ function renderCharacterEditor(character) {
         <button class="menu_button fa-fw" data-action="export-profile" data-character-id="${escapeHtml(character.id)}" aria-label="Экспортировать профиль" title="Экспорт профиля"><i class="fa-solid fa-file-export"></i></button>
         <button class="menu_button fa-fw" data-action="delete-character" data-character-id="${escapeHtml(character.id)}" aria-label="Удалить персонажа" title="Удалить персонажа"><i class="fa-solid fa-trash"></i></button>
     </section>
-    <label class="ccm-name-field ccm-alias-field"><small>Алиас для модели (латиница, цифры, - и _)</small><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"></label>
+    <label class="ccm-name-field ccm-alias-field"><small>Алиас для модели</small><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"><small>Уникальный идентификатор для смены режима. Латиница, цифры, - и _. Создаётся автоматически.</small></label>
+    ${limitField('ccm-character-limit', character.maxInjectsPerTurn)}
     <div class="ccm-mode-tabs">${MODES.map(item => `<button class="menu_button ${item === mode ? 'active' : ''}" data-action="edit-mode" data-mode="${item}">${MODE_LABELS[item]} <small>${character.modes[item].length}</small></button>`).join('')}</div>
-    <small class="ccm-help">Нажми на строку промпта, чтобы изменить текст, название, силу и частоту.</small>
+    <small class="ccm-help">Нажми на строку промпта, чтобы изменить текст, название, силу и шанс срабатывания.</small>
     <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, `character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${MODE_LABELS[mode]} пока пусто`, 'Добавь конкретное поведение или правило для этого режима.')}</div>${more}
     <button class="menu_button ccm-wide" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт в ${MODE_LABELS[mode]}</button>`;
 }
@@ -1115,11 +1149,12 @@ function renderConstructorView() {
     const prompts = settings.constructor.prompts;
     const shown = prompts.slice(0, ui.constructorOffset);
     const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="constructor">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
-    return `<section class="ccm-section-head"><div><small>Дополнительно</small><h3>Общий конструктор</h3></div><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled ? 'checked' : ''}><span>Включён</span></label></section>
-        <small class="ccm-help">Эти промпты работают во всех чатах вместе с активными персонажами.</small>
+    return `<section class="ccm-section-head"><div><small>Для всех чатов</small><h3>Общие промпты</h3></div><label class="checkbox_label"><input id="ccm-constructor-enabled" type="checkbox" ${settings.constructor.enabled ? 'checked' : ''}><span>Включён</span></label></section>
+        <small class="ccm-help">Эти инструкции действуют во всех чатах, даже без прикреплённых персонажей и в режиме Off.</small>
+        ${limitField('ccm-global-limit', settings.constructor.maxInjectsPerTurn)}
         <select class="text_pole" id="ccm-starter-select"><option value="">Добавить заготовку из старого менеджера…</option>${STARTER_PROMPTS.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join('')}</select>
-        <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, 'constructor')).join('') || emptyHtml('Конструктор пуст', 'Добавь свой промпт или выбери заготовку выше.')}</div>${more}
-        <button class="menu_button ccm-wide" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Свой промпт</button>`;
+        <div class="ccm-stack">${shown.map(prompt => promptRowHtml(prompt, 'constructor')).join('') || emptyHtml('Пока нет общих промптов', 'Добавь свой промпт или выбери заготовку выше.')}</div>${more}
+        <button class="menu_button ccm-wide" data-action="add-constructor-prompt"><i class="fa-solid fa-plus"></i> Добавить общий промпт</button>`;
 }
 
 function render() {
@@ -1144,6 +1179,7 @@ function render() {
     $('.ccm-nav [data-view]').removeClass('active').filter(`[data-view="${ui.view}"]`).addClass('active');
     const html = ui.view === 'presets' ? renderPresetsView() : ui.view === 'constructor' ? renderConstructorView() : renderChatView();
     content.innerHTML = html;
+    if (pickerOpen && ui.view === 'chat') document.getElementById('ccm-picker-search')?.focus();
     if (floating.visible) scheduleFloatingButtonPosition();
 }
 
@@ -1153,7 +1189,7 @@ function showPanel() {
         leftAlign: true,
         allowVerticalScrolling: false,
         onOpen: () => render(),
-        onClose: () => { flushCharacterNameSave(); managerPopup = null; },
+        onClose: () => { flushCharacterNameSave(); pickerOpen = false; managerPopup = null; },
     });
     void managerPopup.show();
 }
@@ -1174,48 +1210,39 @@ function promptListFromCard(card) {
 }
 
 async function openPromptEditor(prompt, persist = true) {
-    const suffix = prompt.id.replace(/[^a-zA-Z0-9_-]/g, '');
-    const fieldIds = {
-        label: `ccm-popup-label-${suffix}`,
-        strength: `ccm-popup-strength-${suffix}`,
-        chance: `ccm-popup-chance-${suffix}`,
-        enabled: `ccm-popup-enabled-${suffix}`,
-    };
-    const popup = new Popup(
-        `<h3>${escapeHtml(prompt.label || 'Новый промпт')}</h3><small>Опиши, что должен учитывать AI. Можно использовать {{char}} и {{user}}.</small>`,
-        POPUP_TYPE.INPUT,
-        prompt.text,
-        {
-            rows: 8,
-            wide: true,
-            okButton: 'Сохранить',
-            cancelButton: 'Отмена',
-            customInputs: [
-                { id: fieldIds.label, label: 'Короткое название', type: 'text', defaultState: prompt.label },
-                { id: fieldIds.strength, label: 'Сила от 1 до 10', type: 'number', min: 1, max: 10, step: 1, defaultState: prompt.strength },
-                { id: fieldIds.chance, label: 'Частота от 0 до 100%', type: 'number', min: 0, max: 100, step: 5, defaultState: prompt.chance },
-                { id: fieldIds.enabled, label: 'Активен', type: 'checkbox', defaultState: prompt.enabled },
-            ],
+    // Native ST dialog; only the layout and synchronized controls are custom.
+    const id = uid('ccm-editor');
+    const draft = { ...prompt };
+    const field = (name, title, min, max, value, low, high) => `<div class="ccm-slider-field"><div class="ccm-slider-head"><label for="${id}-${name}-range"><strong>${title}</strong></label><input id="${id}-${name}-number" aria-label="${title}, число" class="text_pole" type="number" min="${min}" max="${max}" step="1" value="${value}"><small>${name === 'chance' ? '%' : '/ 10'}</small></div><input id="${id}-${name}-range" type="range" min="${min}" max="${max}" step="1" value="${value}"><div class="ccm-slider-labels"><small>${low}</small><small>${high}</small></div></div>`;
+    const html = `<div id="${id}" class="ccm-prompt-editor"><h3>Редактирование промпта</h3><label class="checkbox_label"><input type="checkbox" data-field="enabled" ${draft.enabled ? 'checked' : ''}><span>Промпт включён</span></label><label>Название<input class="text_pole" data-field="label" maxlength="120" value="${escapeHtml(draft.label)}"></label><label>Инструкция для модели<textarea class="text_pole" data-field="text" rows="8">${escapeHtml(draft.text)}</textarea></label><small>Можно использовать {{char}} и {{user}}.</small>${field('strength','Сила влияния',1,10,draft.strength,'Лёгкий подтекст','Основной акцент')}<small>Определяет выраженность инструкции в ответе, а не шанс её выбора.</small>${field('chance','Шанс срабатывания',0,100,draft.chance,'Никогда','Всегда проходит проверку')}<small>Итоговый выбор учитывает лимит пресета.</small></div>`;
+    const popup = new Popup(html, POPUP_TYPE.CONFIRM, '', {
+        wide: true, leftAlign: true, okButton: 'Сохранить', cancelButton: 'Отмена',
+        onOpen: () => {
+            const root = document.getElementById(id);
+            if (!root) return;
+            for (const key of ['label','text','enabled']) {
+                const input = root.querySelector('[data-field="' + key + '"]');
+                const sync = () => { draft[key] = key === 'enabled' ? input.checked : input.value; };
+                input.addEventListener('input', sync);
+                input.addEventListener('change', sync);
+            }
+            for (const [key,min,max] of [['strength',1,10],['chance',0,100]]) {
+                const range = document.getElementById(id+'-'+key+'-range');
+                const number = document.getElementById(id+'-'+key+'-number');
+                range.addEventListener('input', () => { draft[key] = Number(range.value); number.value = range.value; });
+                number.addEventListener('input', () => {
+                    if (number.value === '') return;
+                    draft[key] = Math.round(clampNumber(number.value,min,max,draft[key]));
+                    range.value = draft[key];
+                });
+                number.addEventListener('change', () => { number.value = draft[key]; range.value = draft[key]; });
+            }
         },
-    );
-    const text = await popup.show();
-    if (typeof text !== 'string') return false;
-
-    const inputResults = popup.inputResults;
-    prompt.text = text;
-    prompt.label = inputResults
-        ? String(inputResults.get(fieldIds.label) || '').trim().slice(0, 120) || 'Без названия'
-        : prompt.label;
-    prompt.strength = inputResults ? clampNumber(inputResults.get(fieldIds.strength), 1, 10, prompt.strength) : prompt.strength;
-    prompt.chance = inputResults ? clampNumber(inputResults.get(fieldIds.chance), 0, 100, prompt.chance) : prompt.chance;
-    prompt.enabled = inputResults && typeof inputResults.get(fieldIds.enabled) === 'boolean'
-        ? inputResults.get(fieldIds.enabled)
-        : prompt.enabled;
-    if (persist) {
-        commitSettings();
-        clearInjectedPrompt();
-        render();
-    }
+    });
+    const result = await popup.show();
+    if (result !== true && result !== 1) return false;
+    Object.assign(prompt, { text: draft.text, label: draft.label.trim().slice(0,120) || 'Без названия', enabled: draft.enabled, strength: draft.strength, chance: draft.chance });
+    if (persist) { commitSettings(); clearInjectedPrompt(); render(); }
     return true;
 }
 
@@ -1240,7 +1267,8 @@ function removeCharacterEverywhere(characterId) {
 }
 
 function addCharacter() {
-    const character = normalizeCharacter({ name: `Персонаж ${settings.characters.length + 1}` });
+    returnToChat = null;
+    const character = normalizeCharacter({ name: `Персонаж ${settings.characters.length + 1}`, maxInjectsPerTurn: 2 });
     character.alias = uniqueAlias(character.alias || character.name, settings.characters);
     settings.characters.push(character);
     ui.view = 'presets';
@@ -1304,7 +1332,7 @@ function uniqueImportedName(value) {
     return candidate;
 }
 
-async function importProfile(file) {
+async function importProfile(file, attachKey = null) {
     if (!file) return;
     try {
         const envelope = JSON.parse(await file.text());
@@ -1326,6 +1354,7 @@ async function importProfile(file) {
         commitSettings();
         clearInjectedPrompt();
         render();
+        if (attachKey && attachKey === chatStorageKey(getContext())) { attachCharacter(character.id, attachKey); ui.view = 'chat'; ui.editCharacterId = null; render(); }
         notify(`Профиль «${character.name}» импортирован`, 'success');
     } catch (error) {
         console.error('[Character Chemistry] Profile import failed:', error);
@@ -1357,6 +1386,34 @@ async function importSettings(file) {
     }
 }
 
+function attachCharacter(characterId, key = chatStorageKey(getContext())) {
+    if (!key || key !== chatStorageKey(getContext()) || !findCharacter(characterId)) return false;
+    const state = getChatState();
+    if (!state) return false;
+    if (!state.assignments.some(a => a.characterId === characterId)) {
+        state.assignments.push({ characterId, enabled: false, mode: 'off', auto: true, displayName: '' });
+        saveChatState();
+    }
+    pickerOpen = false;
+    clearInjectedPrompt();
+    return true;
+}
+
+async function createForChat() {
+    const key = chatStorageKey(getContext());
+    pickerOpen = false; render();
+    const name = await new Popup('Имя нового пресета', POPUP_TYPE.INPUT, '', { okButton: 'Создать', cancelButton: 'Отмена' }).show();
+    if (typeof name !== 'string' || !name.trim() || key !== chatStorageKey(getContext())) return;
+    const character = normalizeCharacter({ name: name.trim(), maxInjectsPerTurn: 2 });
+    character.alias = uniqueAlias(character.name, settings.characters);
+    settings.characters.push(character);
+    commitSettings();
+    if (!attachCharacter(character.id, key)) return;
+    returnToChat = key;
+    ui.view = 'presets'; ui.editCharacterId = character.id; ui.editMode = 'flirt'; ui.promptOffset = PROMPTS_FIRST;
+    render();
+}
+
 function bindEvents() {
     $(document).off('.characterChemistryManager');
     $(globalThis).off('.characterChemistryManager');
@@ -1364,6 +1421,8 @@ function bindEvents() {
     bindFloatingButton();
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-view]', function () {
         flushCharacterNameSave();
+        pickerOpen = false;
+        returnToChat = null;
         ui.view = this.dataset.view;
         ui.editCharacterId = null;
         render();
@@ -1419,6 +1478,8 @@ function bindEvents() {
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="back-presets"]', function () {
         ui.editCharacterId = null;
+        if (returnToChat && returnToChat === chatStorageKey(getContext())) ui.view = 'chat';
+        returnToChat = null;
         render();
     });
     $(document).on('input.characterChemistryManager', '#ccm-panel #ccm-character-name', function () {
@@ -1455,7 +1516,7 @@ function bindEvents() {
         if (!character) return;
         const confirmed = await Popup.show.confirm(
             'Удалить персонажа?',
-            `Пресет «${escapeHtml(character.name)}» будет удалён и откреплён от текущего чата.`,
+            `Пресет «${escapeHtml(character.name)}» будет удалён из библиотеки и перестанет работать во всех чатах.`,
             { okButton: 'Удалить', cancelButton: 'Отмена' },
         );
         if (!confirmed) return;
@@ -1480,25 +1541,56 @@ function bindEvents() {
         if (!character) return;
         await createPrompt(character.modes[ui.editMode], { label: 'Новый промпт', text: '', chance: 70, strength: 5 });
     });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="open-picker"]', function () { pickerOpen = true; render(); });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="close-picker"]', function () { pickerOpen = false; render(); });
+    $(document).on('input.characterChemistryManager', '#ccm-panel #ccm-picker-search', function () {
+        const value = this.value.trim().toLocaleLowerCase();
+        $('#ccm-panel .ccm-picker [data-search]').each(function () { this.hidden = !this.dataset.search.includes(value); this.classList.toggle('ccm-hidden',this.hidden); });
+    });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="create-for-chat"]', createForChat);
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="import-for-chat"]', () => $('#ccm-chat-import-file').trigger('click'));
+    $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-chat-import-file', function () {
+        const file = this.files?.[0], key = chatStorageKey(getContext());
+        this.value = ''; pickerOpen = false; render();
+        void importProfile(file, key);
+    });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="attach"]', function () {
-        const characterId = String($('#ccm-attach-select').val() || '');
-        const chatState = getChatState();
-        if (!chatState || !findCharacter(characterId)) return;
-        if (!chatState.assignments.some(item => item.characterId === characterId)) {
-            chatState.assignments.push({ characterId, enabled: false, mode: 'off', auto: true });
-            saveChatState();
-        }
-        clearInjectedPrompt();
-        render();
+        if (attachCharacter(this.dataset.characterId)) render();
     });
-    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="detach"]', function () {
-        const chatState = getChatState(false);
-        if (!chatState) return;
-        chatState.assignments = chatState.assignments.filter(item => item.characterId !== this.dataset.characterId);
-        saveChatState();
-        clearInjectedPrompt();
-        render();
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="rename-assignment"]', async function () {
+        const key = chatStorageKey(getContext()), id = this.dataset.characterId, character = findCharacter(id);
+        const a = getChatState(false)?.assignments.find(item => item.characterId === id);
+        if (!a || !character) return;
+        const value = await new Popup('Имя только в этом чате. Пустое поле возвращает имя пресета.', POPUP_TYPE.INPUT, assignmentName(a,character), { okButton:'Сохранить',cancelButton:'Отмена' }).show();
+        if (typeof value !== 'string' || key !== chatStorageKey(getContext())) return;
+        const current = getChatState(false)?.assignments.find(item => item.characterId === id);
+        if (!current) return;
+        current.displayName = value.trim().slice(0,120) === character.name ? '' : value.trim().slice(0,120);
+        saveChatState(); render();
     });
+    $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="detach"]', async function () {
+        const key = chatStorageKey(getContext()), id = this.dataset.characterId, character = findCharacter(id);
+        const a = getChatState(false)?.assignments.find(item => item.characterId === id);
+        if (!a || !character) return;
+        const confirmed = await Popup.show.confirm('Убрать персонажа из чата?', `«${escapeHtml(assignmentName(a,character))}» перестанет влиять на этот чат. Пресет останется в библиотеке.`, { okButton:'Убрать из чата',cancelButton:'Отмена' });
+        if (!confirmed || key !== chatStorageKey(getContext())) return;
+        const state = getChatState(false);
+        if (!state) return;
+        state.assignments = state.assignments.filter(item => item.characterId !== id);
+        saveChatState(); clearInjectedPrompt(); render();
+    });
+    $(document).on('change.characterChemistryManager', '#ccm-panel #ccm-character-limit, #ccm-panel #ccm-global-limit, #ccm-panel [data-limit-unlimited]', function () {
+        const id = this.dataset.limitUnlimited || this.id;
+        const target = id === 'ccm-global-limit' ? settings.constructor : findCharacter(ui.editCharacterId);
+        if (!target) return;
+        const input = document.getElementById(id);
+        const unlimited = document.querySelector('[data-limit-unlimited="' + id + '"]');
+        target.maxInjectsPerTurn = this.dataset.limitUnlimited ? (this.checked ? null : normalizeLimit(input.value) ?? 2) : normalizeLimit(input.value);
+        input.value = target.maxInjectsPerTurn ?? '';
+        unlimited.checked = target.maxInjectsPerTurn === null;
+        commitSettings(); clearInjectedPrompt();
+    });
+
     $(document).on('change.characterChemistryManager', '#ccm-panel [data-action="toggle-character"]', function () {
         const chatState = getChatState(false);
         const assignment = chatState?.assignments.find(item => item.characterId === this.dataset.characterId);
@@ -1522,6 +1614,7 @@ function bindEvents() {
         settings.constructor.enabled = this.checked;
         commitSettings();
         clearInjectedPrompt();
+        render();
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="add-constructor-prompt"]', async function () {
         await createPrompt(settings.constructor.prompts, { label: 'Новый общий промпт', text: '', chance: 70, strength: 5 });
@@ -1572,6 +1665,9 @@ jQuery(async () => {
         clearInjectedPrompt();
         eventSource.on(event_types.CHAT_CHANGED, () => {
             pendingGeneration = null;
+            lastInjection = null;
+            pickerOpen = false;
+            returnToChat = null;
             clearInjectedPrompt();
             ui.view = 'chat';
             ui.editCharacterId = null;
@@ -1582,6 +1678,7 @@ jQuery(async () => {
         eventSource.on(event_types.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
             if (dryRun) return;
             applyForGeneration(type);
+            if (ui.view === 'chat' && !pickerOpen && document.getElementById('ccm-content')) render();
         });
         eventSource.on(event_types.MESSAGE_RECEIVED, handleChemistryReply);
         eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (id, type) => {
@@ -1596,7 +1693,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.4.4 ready');
+        console.log('[Character Chemistry] v2.5.0 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
