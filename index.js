@@ -1107,7 +1107,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.6.1 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.6.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1251,15 +1251,17 @@ function renderPresetList() {
 }
 
 function promptRowHtml(prompt, scope) {
-    const fullPreview = prompt.text.trim();
-    const preview = fullPreview ? `${fullPreview.slice(0, 240)}${fullPreview.length > 240 ? '…' : ''}` : 'Нажми, чтобы заполнить промпт';
+    const preview = prompt.text.trim() || 'Нажми на название, чтобы заполнить промпт';
+    const strength = clampNumber(prompt.strength, 1, 10, 5);
+    const chance = clampNumber(prompt.chance, 0, 100, 70);
+    const meter = (label, value, max, suffix, kind) => `<span class="ccm-prompt-meter ccm-meter-${kind}" style="--ccm-meter-fill:${value/max*100}%"><span class="ccm-meter-label">${label} <b>${value}${suffix}</b></span></span>`;
     return `<article class="ccm-prompt-row settingsSectionWrap ${prompt.enabled ? '' : 'disabled'}" data-prompt-id="${escapeHtml(prompt.id)}" data-scope="${escapeHtml(scope)}">
         <label class="checkbox_label ccm-prompt-toggle" title="Включить или выключить"><input type="checkbox" data-field="enabled" aria-label="Активен" ${prompt.enabled ? 'checked' : ''}></label>
-        <button class="menu_button ccm-prompt-open" data-action="edit-prompt">
-            <strong>${escapeHtml(prompt.label || 'Без названия')}</strong>
-            <small>${escapeHtml(preview)}</small>
-            <span>Сила ${prompt.strength}/10 · Шанс ${prompt.chance}%</span>
-        </button>
+        <div class="ccm-prompt-summary">
+            <button type="button" class="ccm-prompt-title" data-action="edit-prompt" title="Редактировать промпт"><strong>${escapeHtml(prompt.label || 'Без названия')}</strong><i class="fa-solid fa-pencil" aria-hidden="true"></i></button>
+            <div class="ccm-prompt-preview" tabindex="0" role="region" aria-label="Текст промпта" data-scroll-key="preview-${escapeHtml(scope)}-${escapeHtml(prompt.id)}">${escapeHtml(preview)}</div>
+            <button type="button" class="ccm-prompt-meters" data-action="edit-prompt" aria-label="Редактировать: сила ${strength} из 10, шанс ${chance} процентов">${meter('Сила',strength,10,'/10','strength')}${meter('Шанс',chance,100,'%','chance')}</button>
+        </div>
         <button class="menu_button fa-fw" data-action="delete-prompt" aria-label="Удалить" title="Удалить"><i class="fa-solid fa-trash"></i></button>
     </article>`;
 }
@@ -1330,7 +1332,7 @@ function render() {
     const previousDisclosure = document.getElementById('ccm-preset-settings');
     if (previousDisclosure && ui.view === 'presets' && previousDisclosure.dataset.characterId === ui.editCharacterId) presetSettingsOpen = previousDisclosure.open ? ui.editCharacterId : null;
     const html = ui.view === 'presets' ? renderPresetsView() : ui.view === 'constructor' ? renderConstructorView() : renderChatView();
-    const savedScroll=new Map([...content.querySelectorAll('[data-scroll-key]')].map(e=>[e.dataset.scrollKey,e.classList.contains('ccm-mode-prompt-scroll')?e.scrollTop:e.scrollLeft]));
+    const savedScroll=new Map([...content.querySelectorAll('[data-scroll-key]')].map(e=>[e.dataset.scrollKey,e.matches('.ccm-mode-prompt-scroll,.ccm-prompt-preview')?e.scrollTop:e.scrollLeft]));
     content.innerHTML = html;
     bindHorizontalStrips(content,savedScroll);
     const disclosure = document.getElementById('ccm-preset-settings');
@@ -1863,7 +1865,7 @@ function bindHorizontalStrips(content, saved) {
     }
     const active=content.querySelector('.ccm-mode-strip .active');
     if(active){const strip=active.parentElement;const a=active.getBoundingClientRect(),b=strip.getBoundingClientRect();if(a.left<b.left)strip.scrollLeft-=b.left-a.left;else if(a.right>b.right)strip.scrollLeft+=a.right-b.right;}
-    for(const list of content.querySelectorAll('.ccm-mode-prompt-scroll'))if(saved.has(list.dataset.scrollKey))list.scrollTop=saved.get(list.dataset.scrollKey);
+    for(const list of content.querySelectorAll('.ccm-mode-prompt-scroll,.ccm-prompt-preview'))if(saved.has(list.dataset.scrollKey))list.scrollTop=saved.get(list.dataset.scrollKey);
 }
 function bindEvents() {
     $(document).off('.characterChemistryManager');
