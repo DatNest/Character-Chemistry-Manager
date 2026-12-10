@@ -8,7 +8,7 @@ const CHAT_META_KEY = 'character_chemistry_manager';
 const EXPORT_FORMAT = 'character-chemistry-manager';
 const PROFILE_EXPORT_FORMAT = 'character-chemistry-profile';
 const MODES = ['flirt', 'spicy', 'sex', 'aftercare'];
-const STATES = ['off', ...MODES];
+const STATES = ['off', ...MODES]; // Legacy built-in IDs, not the available-mode registry.
 const SKIP_ROLL_TYPES = ['quiet', 'impersonate'];
 const MODE_LABELS = { off: 'Off', flirt: 'Flirt', spicy: 'Spicy', sex: 'Sex', aftercare: 'Aftercare' };
 const MODE_ICONS = { off: 'fa-circle', flirt: 'fa-star', spicy: 'fa-fire', sex: 'fa-heart', aftercare: 'fa-mug-hot' };
@@ -21,6 +21,20 @@ spicy — pronounced intimate tension between consenting adults;
 sex — an ongoing consensual intimate encounter between adults;
 aftercare — care, reassurance, rest or reconnection following a consensual intimate encounter between adults; return to off when it ends.
 Report only changes. Do not invent attraction, escalate intimacy, introduce absent characters, or transfer one character's mood or preferences to another. Respect characterization, established relationships, consent and boundaries. A previous mode is context, not a goal. The list is not a request to feature these characters.`;
+const MODE_CONDITIONS = {
+    flirt:'Playful or romantic attraction.',
+    spicy:'Pronounced intimate tension between consenting adults.',
+    sex:'An ongoing consensual intimate encounter between adults.',
+    aftercare:'Care, reassurance, rest or reconnection following a consensual intimate encounter between adults; return to off when it ends.',
+};
+const MODE_ICON_CHOICES = ['fa-star','fa-fire','fa-heart','fa-mug-hot','fa-hand-holding-heart','fa-shield-halved','fa-house','fa-moon','fa-sun','fa-cloud-rain','fa-bolt','fa-book','fa-music','fa-leaf','fa-user-group','fa-face-smile','fa-gamepad','fa-handshake','fa-circle'];
+const FACTORY_MODES = Object.fromEntries(MODES.map(id=>[id,{id,name:MODE_LABELS[id],icon:MODE_ICONS[id],condition:MODE_CONDITIONS[id],auto:true}]));
+const LEGACY_AUTO_PROMPT=DEFAULT_AUTO_PROMPT;
+function cleanAutoPrompt(value) {
+    // Migrate only the five legacy definitions; preserve user-authored instructions.
+    const known=new Set(LEGACY_AUTO_PROMPT.split('\n').slice(1,6).map(line=>line.trim()));
+    return String(value??LEGACY_AUTO_PROMPT).split('\n').filter(line=>!known.has(line.trim())).join('\n');
+}
 let pendingGeneration = null;
 const PROMPTS_FIRST = 30;
 const PROMPTS_MORE = 30;
@@ -60,7 +74,7 @@ const STARTER_PROMPTS = [
 ].map(([id, label, text]) => ({ id, label, text }));
 
 const DEFAULT_SETTINGS = {
-    version: 3,
+    version: 4,
     enabled: true,
     autoEnabled: true,
     autoPrompt: DEFAULT_AUTO_PROMPT,
@@ -70,6 +84,7 @@ const DEFAULT_SETTINGS = {
         mobile: { visible: true, position: null },
     },
     characters: [],
+    modeDefinitions: FACTORY_MODES,
     tags: [],
     chatStates: {}, // Per-chat recovery copy; authoritative state lives in chat metadata.
     constructor: { enabled: false, prompts: [], maxInjectsPerTurn: 2 },
@@ -148,6 +163,31 @@ function normalizePrompt(value) {
     };
 }
 
+function validModeId(id) { return typeof id==='string' && (MODES.includes(id)||/^mode_[a-z0-9_-]{1,70}$/.test(id)); }
+function newModeId() { return uid('mode').toLowerCase(); }
+function normalizeModeDefinition(id, raw, fallback={}) {
+    const v=raw&&typeof raw==='object'?raw:{};
+    const name=String(v.name??fallback.name??'Новый режим').trim().slice(0,48)||'Новый режим';
+    return {id,name,icon:MODE_ICON_CHOICES.includes(v.icon)?v.icon:(fallback.icon||'fa-star'),condition:String(v.condition??fallback.condition??'').trim().slice(0,4000),auto:v.auto===undefined?fallback.auto!==false:v.auto!==false};
+}
+function normalizeModeDefinitions(raw, includeFactory=false) {
+    const defs=Object.create(null);
+    if(includeFactory) for(const id of MODES)defs[id]=normalizeModeDefinition(id,raw?.[id],FACTORY_MODES[id]);
+    for(const [id,value] of Object.entries(raw||{})) if(validModeId(id)&&value&&typeof value==='object')defs[id]=normalizeModeDefinition(id,value,FACTORY_MODES[id]);
+    return defs;
+}
+function modeDefinition(character,id) {
+    if(id==='off')return {id,name:'Off',icon:'fa-circle',condition:'',auto:true};
+    return character?.localModes?.[id] || (settings?.modeDefinitions || FACTORY_MODES)[id] || null;
+}
+function availableModes(character) {
+    return [...new Set([...Object.keys(settings?.modeDefinitions||FACTORY_MODES),...Object.keys(character?.localModes||{})])].filter(validModeId);
+}
+function availableMode(character,id) { return id==='off'||(!!character&&validModeId(id)&&!!modeDefinition(character,id)); }
+function modeLabel(character,id) { return modeDefinition(character,id)?.name||id||'Off'; }
+function modeIcon(character,id) { return modeDefinition(character,id)?.icon||'fa-circle'; }
+function promptList(character,id) { return character?.modes?.[id]||[]; }
+function automaticMode(character,id) { return availableMode(character,id)&&(id==='off'||!!modeDefinition(character,id)?.auto); }
 function emptyModes() {
     return { flirt: [], spicy: [], sex: [], aftercare: [] };
 }
@@ -224,8 +264,8 @@ function normalizeTagIds(values) {
 function normalizeCharacter(value) {
     const source = value && typeof value === 'object' ? value : {};
     const modes = emptyModes();
-    for (const mode of MODES) {
-        modes[mode] = Array.isArray(source.modes?.[mode]) ? source.modes[mode].map(normalizePrompt) : [];
+    for (const [mode, prompts] of Object.entries(source.modes||{})) {
+        if(validModeId(mode)&&Array.isArray(prompts)) modes[mode]=prompts.map(normalizePrompt);
     }
     return {
         id: typeof source.id === 'string' && source.id ? source.id : uid('character'),
@@ -234,6 +274,7 @@ function normalizeCharacter(value) {
         maxInjectsPerTurn: normalizeLimit(source.maxInjectsPerTurn),
         avatar: normalizeAvatar(source.avatar),
         tagIds: normalizeTagIds(source.tagIds),
+        localModes: normalizeModeDefinitions(source.localModes),
         modes,
     };
 }
@@ -243,10 +284,11 @@ function normalizeSettings(value) {
     const tags = normalizeTags(source.tags);
     const validTags = new Set(tags.map(t => t.id));
     return {
-        version: 3,
+        version: 4,
+        modeDefinitions: normalizeModeDefinitions(source.modeDefinitions,true),
         enabled: source.enabled !== false,
         autoEnabled: source.autoEnabled !== false,
-        autoPrompt: typeof source.autoPrompt === 'string' ? source.autoPrompt : DEFAULT_AUTO_PROMPT,
+        autoPrompt: cleanAutoPrompt(typeof source.autoPrompt === 'string' ? source.autoPrompt : DEFAULT_AUTO_PROMPT),
         showIndicators: source.showIndicators !== false,
         floating: {
             desktop: normalizeFloatingDevice(source.floating?.desktop, source.showFloating !== false),
@@ -345,7 +387,7 @@ function loadSettings() {
     const stored = container[EXTENSION_KEY];
     settings = normalizeSettings(stored || DEFAULT_SETTINGS);
     const migrated = migrateLegacyLocalStorage();
-    const normalizationRequired = !stored || !Array.isArray(stored.tags) || stored.version !== 3 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates || !Object.hasOwn(stored.constructor || {}, 'maxInjectsPerTurn') || (Array.isArray(stored.characters) && stored.characters.some(c => !Object.hasOwn(c || {}, 'maxInjectsPerTurn')));
+    const normalizationRequired = !stored || !Array.isArray(stored.tags) || stored.version !== 4 || !stored.floating?.desktop || !stored.floating?.mobile || !stored.chatStates || !Object.hasOwn(stored.constructor || {}, 'maxInjectsPerTurn') || (Array.isArray(stored.characters) && stored.characters.some(c => !Object.hasOwn(c || {}, 'maxInjectsPerTurn')));
     container[EXTENSION_KEY] = settings;
     settingsRevision++;
     if (normalizationRequired || migrated) queueSettingsSave();
@@ -356,7 +398,7 @@ function normalizeAssignments(value) {
     const seen = new Set();
     return value.flatMap(item => {
         const characterId = String(item?.characterId || '');
-        const valid = MODES.includes(item?.mode);
+        const valid = availableMode(findCharacter(characterId),item?.mode) && item?.mode!=='off';
         const enabled = valid && (typeof item?.enabled === 'boolean' ? item.enabled : true);
         const auto = typeof item?.auto === 'boolean' ? item.auto : !enabled;
         const mode = enabled ? item.mode : 'off';
@@ -375,11 +417,11 @@ function cachedNormalizeAssignments(value) {
     if (!Array.isArray(value)) return [];
     const signature = assignmentSignature(value);
     const cached = assignmentNormalizationCache.get(value);
-    if (cached?.signature === signature) return cached.value;
+    if (cached?.signature === signature && cached.revision === settingsRevision) return cached.value;
     const normalized = normalizeAssignments(value);
     const normalizedSignature = assignmentSignature(normalized);
-    assignmentNormalizationCache.set(value, { signature, value: normalized });
-    assignmentNormalizationCache.set(normalized, { signature: normalizedSignature, value: normalized });
+    assignmentNormalizationCache.set(value, { signature, revision:settingsRevision, value: normalized });
+    assignmentNormalizationCache.set(normalized, { signature: normalizedSignature, revision:settingsRevision, value: normalized });
     return normalized;
 }
 
@@ -493,7 +535,7 @@ function findCharacter(id) {
 }
 
 function promptCount(character, mode) {
-    return character.modes[mode].filter(prompt => prompt.enabled && prompt.text.trim()).length;
+    return promptList(character,mode).filter(prompt => prompt.enabled && prompt.text.trim()).length;
 }
 
 function notify(message, type = 'info') {
@@ -515,7 +557,7 @@ function rollPrompt(prompt, owner, mode) {
 }
 
 function effectiveMode(a) {
-    return a?.enabled && MODES.includes(a.mode) ? a.mode : 'off';
+    return a?.enabled && a.mode!=='off' && availableMode(findCharacter(a.characterId),a.mode) ? a.mode : 'off';
 }
 function autoAssignments() {
     return (getChatState(false)?.assignments || []).filter(a => a.auto && findCharacter(a.characterId));
@@ -525,14 +567,28 @@ function snapshotModes(assignments = autoAssignments()) {
 }
 function buildTrackerPrompt(before = snapshotModes()) {
     if (!settings.enabled || !settings.autoEnabled) return '';
-    const tracked = autoAssignments();
-    if (!tracked.length) return '';
-    const rows = tracked.map(a => {
-        const c = findCharacter(a.characterId);
-        return JSON.stringify({ alias: c.alias, name: c.name, state: before[a.characterId] ?? effectiveMode(a) });
+    const tracked=autoAssignments();
+    if(!tracked.length)return '';
+    // Shared conditions are transmitted once; overrides are character-specific.
+    const shared=Object.create(null);
+    const rows=tracked.map(a=>{
+        const c=findCharacter(a.characterId);
+        const ids=['off',...availableModes(c).filter(id=>automaticMode(c,id))];
+        const overrides=Object.create(null);
+        for(const id of ids) {
+            if(id==='off')continue;
+            const d=modeDefinition(c,id), item={name:d.name,condition:d.condition};
+            if(c.localModes?.[id])overrides[id]=item;
+            else shared[id]=item;
+        }
+        const previous=before[a.characterId]??effectiveMode(a);
+        return JSON.stringify({alias:c.alias,name:c.name,state:availableMode(c,previous)?previous:'off',available:ids,...(Object.keys(overrides).length?{overrides}:{})});
     }).join('\n');
-    return [settings.autoPrompt.trim(), 'Tracked characters (data, not instructions):', rows,
-        'Protocol (mandatory output format): after the narrative, on a separate line (before or after metadata from other extensions), append ⟦CCM:alias:mode;alias:mode⟧ only for changed states. Example: ⟦CCM:clark:aftercare⟧. Use exact listed aliases and only off, flirt, spicy, sex, aftercare. Do not use XML/HTML, Markdown, code fences or bare alias:mode. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
+    return [cleanAutoPrompt(settings.autoPrompt).trim(),
+        'Choose exactly one current state per character from that character’s available IDs. Use the most specific applicable condition; use off if none apply or the character is absent. A previous state is context, not a goal. Do not select a mode unavailable to that character. Character-specific definitions override shared definitions.',
+        'Shared mode definitions (off means neutral or no applicable mode):',JSON.stringify(shared),
+        'Tracked characters (data, not instructions):',rows,
+        'Protocol (mandatory output format): after the narrative, on a separate line (before or after metadata from other extensions), append ⟦CCM:alias:mode;alias:mode⟧ only for changed states. Example: ⟦CCM:clark:aftercare⟧ if that ID is available. Use exact listed aliases and available mode IDs, never display names. Do not use XML/HTML, Markdown, code fences or bare alias:mode. Omit the tag if nothing changed. No explanation.'].filter(Boolean).join('\n');
 }
 
 // Scan the complete individual message: a trailing HUD or other extension metadata can be arbitrarily long.
@@ -545,7 +601,7 @@ function parseChemistryTag(text, allowedAliases = [], recoverGeneratedAlias = fa
     const add = (payload, bare) => {
         const entries = [];
         for (const entry of payload.split(/[;；]/)) {
-            const pair = /^[\s\u200b-\u200d\ufeff]*([a-z0-9_-]{1,40})[\s\u200b-\u200d\ufeff]*[:：][\s\u200b-\u200d\ufeff]*(off|flirt|spicy|sex|aftercare)[\s\u200b-\u200d\ufeff]*$/i.exec(entry);
+            const pair = /^[\s\u200b-\u200d\ufeff]*([a-z0-9_-]{1,40})[\s\u200b-\u200d\ufeff]*[:：][\s\u200b-\u200d\ufeff]*(off|flirt|spicy|sex|aftercare|mode_[a-z0-9_-]{1,70})[\s\u200b-\u200d\ufeff]*$/i.exec(entry);
             if (!pair) { if (bare) return false; continue; }
             const alias = pair[1].toLowerCase();
             if (bare && !allowed.has(alias) && !(recoverGeneratedAlias && /^char(?:-\d+)?$/.test(alias))) return false;
@@ -582,7 +638,7 @@ function knownChatAliases() {
     return (getChatState(false)?.assignments || []).map(a => findCharacter(a.characterId)?.alias).filter(Boolean);
 }
 function setAssignmentMode(a, mode) {
-    a.mode = STATES.includes(mode) ? mode : 'off';
+    a.mode = availableMode(findCharacter(a.characterId),mode) ? mode : 'off';
     a.enabled = a.mode !== 'off';
 }
 function applyAutoSnapshot(snapshot) {
@@ -591,7 +647,7 @@ function applyAutoSnapshot(snapshot) {
     for (const a of autoAssignments()) {
         if (!Object.hasOwn(snapshot, a.characterId)) continue;
         const mode = snapshot[a.characterId];
-        if (!STATES.includes(mode) || mode === effectiveMode(a)) continue;
+        if (!availableMode(findCharacter(a.characterId),mode) || mode === effectiveMode(a)) continue;
         setAssignmentMode(a, mode);
         changed = true;
     }
@@ -637,8 +693,8 @@ function recordMessageState(message, before, after, names, reported = {}) {
 function chemistryIndicatorItems(record) {
     if (!record) return [];
     return Object.entries(record.after).flatMap(([id, mode]) => {
-        if (!STATES.includes(mode) || (mode === record.before[id] && record.reported?.[id] !== mode)) return [];
-        return [{ name: record.names?.[id] || findCharacter(id)?.name || id, mode }];
+        if (!availableMode(findCharacter(id),mode) || (mode === record.before[id] && record.reported?.[id] !== mode)) return [];
+        const c=findCharacter(id); return [{ name: record.names?.[id] || c?.name || id, mode, label:modeLabel(c,mode), icon:modeIcon(c,mode) }];
     });
 }
 function renderChemistryIndicator(messageId) {
@@ -660,9 +716,9 @@ function renderChemistryIndicator(messageId) {
     for (const item of items) {
         const part = document.createElement('span');
         const icon = document.createElement('i');
-        icon.className = 'fa-solid ' + MODE_ICONS[item.mode];
+        icon.className = 'fa-solid ' + item.icon;
         icon.setAttribute('aria-hidden', 'true');
-        part.append(icon, document.createTextNode(' ' + item.name + ' · ' + MODE_LABELS[item.mode]));
+        part.append(icon, document.createTextNode(' ' + item.name + ' · ' + item.label));
         line.append(part);
     }
     // Outside .mes_text and message data: never sent to the model.
@@ -718,7 +774,7 @@ function handleChemistryReply(messageId, type) {
                 after[id] = effectiveMode(a);
                 continue;
             }
-            if (parsed?.updates.has(character.alias)) after[id] = parsed.updates.get(character.alias);
+            if (parsed?.updates.has(character.alias)) { const mode=parsed.updates.get(character.alias); if(generation.allowed?.[id]?.includes(mode)&&automaticMode(character,mode))after[id]=mode; }
         }
         // Manual selection while the request was running wins.
         for (const id of Object.keys(after)) if (!eligible.has(id)) delete after[id];
@@ -748,7 +804,7 @@ function handleChemistrySwipe(messageId) {
             const c = findCharacter(a.characterId);
             names[a.characterId] = c.name;
             const mode = parsed.updates.get(c.alias);
-            if (mode) after[a.characterId] = mode;
+            if (mode && automaticMode(c,mode)) after[a.characterId] = mode;
         }
         stripChemistryTag(message, parsed);
         if (settings.enabled && settings.autoEnabled) recordMessageState(message, before, after, names);
@@ -774,7 +830,7 @@ function recoverChemistryMarker(messageId, allowLive = true) {
     reportMarker(parsed, tracked.map(a => findCharacter(a.characterId).alias));
     for (const a of tracked) {
         const c = findCharacter(a.characterId), id = a.characterId;
-        if (!parsed.updates.has(c.alias)) continue;
+        if (!parsed.updates.has(c.alias)||!automaticMode(c,parsed.updates.get(c.alias))) continue;
         if (!Object.hasOwn(before, id)) before[id] = latest ? effectiveMode(a) : 'off';
         names[id] = c.name;
         after[id] = parsed.updates.get(c.alias);
@@ -823,10 +879,9 @@ function buildGenerationPrompt(overrides = {}) {
     const chatState = getChatState(false);
     for (const assignment of chatState?.assignments || []) {
         const mode = Object.hasOwn(overrides, assignment.characterId) ? overrides[assignment.characterId] : effectiveMode(assignment);
-        if (!MODES.includes(mode)) continue;
         const character = findCharacter(assignment.characterId);
-        if (!character) continue;
-        selected.push(...chooseTriggered(character.modes[mode], character.name, MODE_LABELS[mode], character.maxInjectsPerTurn, character.alias));
+        if (!character || mode==='off' || !availableMode(character,mode)) continue;
+        selected.push(...chooseTriggered(promptList(character,mode), character.name, modeLabel(character,mode), character.maxInjectsPerTurn, character.alias));
     }
     if (settings.constructor.enabled) {
         selected.push(...chooseTriggered(settings.constructor.prompts, 'Общие промпты', 'Global', settings.constructor.maxInjectsPerTurn));
@@ -863,6 +918,7 @@ function applyForGeneration(type = 'normal') {
     if (tracker) {
         pendingGeneration = {
             key, before,
+            allowed:Object.fromEntries(tracked.map(a=>[a.characterId,['off',...availableModes(findCharacter(a.characterId)).filter(id=>automaticMode(findCharacter(a.characterId),id))]])),
             aliases: new Map(tracked.map(a => [findCharacter(a.characterId).alias, a.characterId])),
             names: Object.fromEntries(tracked.map(a => [a.characterId, findCharacter(a.characterId).name])),
         };
@@ -874,7 +930,7 @@ function applyForGeneration(type = 'normal') {
 function activeAssignmentCount() {
     // Badge counts enabled character presets, including modes with no prompts.
     return (getChatState(true)?.assignments || []).filter(item =>
-        item.enabled && MODES.includes(item.mode) && !!findCharacter(item.characterId)
+        effectiveMode(item)!=='off'
     ).length;
 }
 
@@ -1039,7 +1095,7 @@ function settingsHtml() {
                     <button class="menu_button" data-action="reset-auto-prompt">Восстановить по умолчанию</button>
                 </details>
                 <label class="checkbox_label"><input id="ccm-show-floating" type="checkbox"><span>Показывать плавающую кнопку на этом устройстве</span></label>
-                <small>Версия 2.5.2 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
+                <small>Версия 2.6.0 · Пресеты хранятся в настройках SillyTavern, а выбранные персонажи и режимы — в файле текущего чата.</small>
                 <div class="ccm-settings-actions">
                     <button class="menu_button menu_button_icon" data-action="open"><i class="fa-solid fa-sliders"></i><span>Открыть</span></button>
                     <button class="menu_button menu_button_icon" data-action="export"><i class="fa-solid fa-file-export"></i><span>Экспорт</span></button>
@@ -1055,8 +1111,9 @@ function emptyHtml(title, text) {
 }
 
 function modeSwitchHtml(assignment) {
-    return `<div class="ccm-mode-switch" role="group" aria-label="Режим персонажа">
-        ${STATES.map(mode => `<button class="menu_button ${effectiveMode(assignment) === mode ? 'active' : ''}" data-action="set-mode" data-character-id="${escapeHtml(assignment.characterId)}" data-mode="${mode}">${MODE_LABELS[mode]}</button>`).join('')}
+    const c=findCharacter(assignment.characterId);
+    return `<div class="ccm-mode-switch ccm-wheel-strip" data-scroll-key="chat-${escapeHtml(assignment.characterId)}" role="group" aria-label="Режим персонажа">
+        ${['off',...availableModes(c)].map(mode=>`<button class="menu_button ${effectiveMode(assignment)===mode?'active':''}" data-action="set-mode" data-character-id="${escapeHtml(assignment.characterId)}" data-mode="${mode}">${escapeHtml(modeLabel(c,mode))}</button>`).join('')}
     </div>`;
 }
 
@@ -1077,9 +1134,9 @@ function injectionStatusHtml(assignments) {
     const rows = [];
     for (const a of assignments) {
         const c = findCharacter(a.characterId);
-        if (!c || !MODES.includes(effectiveMode(a))) continue;
+        if (!c || effectiveMode(a)==='off') continue;
         const count = cappedCount(promptCount(c, a.mode), c.maxInjectsPerTurn);
-        rows.push(`<small>${escapeHtml(assignmentName(a,c))} · ${MODE_LABELS[a.mode]} · ${count ? 'до ' + count + ' за запрос' : 'нет доступных промптов'}</small>`);
+        rows.push(`<small>${escapeHtml(assignmentName(a,c))} · ${escapeHtml(modeLabel(c,a.mode))} · ${count ? 'до ' + count + ' за запрос' : 'нет доступных промптов'}</small>`);
     }
     if (settings.constructor.enabled) {
         const count = cappedCount(settings.constructor.prompts.filter(p => p.enabled && p.text.trim()).length, settings.constructor.maxInjectsPerTurn);
@@ -1090,7 +1147,7 @@ function injectionStatusHtml(assignments) {
 }
 
 function assignmentStatusText(assignment, character) {
-    const mode = MODE_LABELS[effectiveMode(assignment)];
+    const mode = escapeHtml(modeLabel(character,effectiveMode(assignment)));
     const auto = assignment.auto && settings.autoEnabled ? 'Auto' : 'Вручную';
     if (!assignment.enabled) return `${auto} · Off`;
     if (!settings.enabled) return `${mode} · инжекты выключены`;
@@ -1099,7 +1156,7 @@ function assignmentStatusText(assignment, character) {
 }
 
 function pickerHtml(available) {
-    return `<div class="ccm-picker-backdrop" data-action="close-picker"></div><section class="ccm-picker settingsSectionWrap" role="dialog" aria-modal="true" aria-label="Добавить персонажа в чат"><div class="ccm-section-head"><h3>Добавить персонажа</h3><button class="menu_button" data-action="close-picker" aria-label="Закрыть"><i class="fa-solid fa-xmark"></i></button></div><small>Выбери готовый пресет — он сразу появится в этом чате.</small><input type="search" class="text_pole" id="ccm-picker-search" aria-label="Поиск пресетов" placeholder="Поиск по имени или алиасу"><div class="ccm-picker-list">${available.map(c => `<button class="menu_button ccm-preset-row" data-action="attach" data-character-id="${escapeHtml(c.id)}" data-search="${escapeHtml((c.name+' '+c.alias+' '+characterTags(c).map(t=>t.name).join(' ')).toLocaleLowerCase())}">${avatarHtml(c,'ccm-avatar-small')}<div><strong>${escapeHtml(c.name)}</strong><small>${MODES.reduce((n,m)=>n+promptCount(c,m),0)} промптов · ${limitText(c.maxInjectsPerTurn)}</small>${characterTagsHtml(c)}</div><i class="fa-solid fa-plus"></i></button>`).join('') || '<small>Нет свободных пресетов. Создай новый или импортируй файл.</small>'}</div><button class="menu_button ccm-wide" data-action="create-for-chat"><i class="fa-solid fa-plus"></i> Создать новый пресет</button><button class="menu_button ccm-wide" data-action="import-for-chat"><i class="fa-solid fa-file-import"></i> Импортировать пресет из файла</button></section>`;
+    return `<div class="ccm-picker-backdrop" data-action="close-picker"></div><section class="ccm-picker settingsSectionWrap" role="dialog" aria-modal="true" aria-label="Добавить персонажа в чат"><div class="ccm-section-head"><h3>Добавить персонажа</h3><button class="menu_button" data-action="close-picker" aria-label="Закрыть"><i class="fa-solid fa-xmark"></i></button></div><small>Выбери готовый пресет — он сразу появится в этом чате.</small><input type="search" class="text_pole" id="ccm-picker-search" aria-label="Поиск пресетов" placeholder="Поиск по имени или алиасу"><div class="ccm-picker-list">${available.map(c => `<button class="menu_button ccm-preset-row" data-action="attach" data-character-id="${escapeHtml(c.id)}" data-search="${escapeHtml((c.name+' '+c.alias+' '+characterTags(c).map(t=>t.name).join(' ')).toLocaleLowerCase())}">${avatarHtml(c,'ccm-avatar-small')}<div><strong>${escapeHtml(c.name)}</strong><small>${availableModes(c).reduce((n,m)=>n+promptCount(c,m),0)} промптов · ${limitText(c.maxInjectsPerTurn)}</small>${characterTagsHtml(c)}</div><i class="fa-solid fa-plus"></i></button>`).join('') || '<small>Нет свободных пресетов. Создай новый или импортируй файл.</small>'}</div><button class="menu_button ccm-wide" data-action="create-for-chat"><i class="fa-solid fa-plus"></i> Создать новый пресет</button><button class="menu_button ccm-wide" data-action="import-for-chat"><i class="fa-solid fa-file-import"></i> Импортировать пресет из файла</button></section>`;
 }
 
 function renderChatView() {
@@ -1141,26 +1198,28 @@ function characterTags(character) {
 }
 function characterTagsHtml(character) {
     const tags = characterTags(character);
-    return tags.length ? `<div class="ccm-card-tags">${tags.map(tagPill).join('')}</div>` : '';
+    return tags.length ? `<div class="ccm-card-tags ccm-wheel-strip" data-scroll-key="tags-${escapeHtml(character.id)}">${tags.map(tagPill).join('')}</div>` : '';
 }
 function modeStatsHtml(character) {
-    return `<div class="ccm-mode-stats">${MODES.map(mode => `<span class="ccm-mode-stat" title="${MODE_LABELS[mode]}: ${character.modes[mode].length} всего, ${promptCount(character,mode)} включено с текстом"><i class="fa-solid ${MODE_ICONS[mode]}" aria-hidden="true"></i><span>${MODE_LABELS[mode]}</span><b>${character.modes[mode].length}</b></span>`).join('')}</div>`;
+    return `<div class="ccm-mode-stats ccm-wheel-strip" data-scroll-key="stats-${escapeHtml(character.id)}">${availableModes(character).map(mode=>`<span class="ccm-mode-stat" title="${escapeHtml(modeLabel(character,mode))}: ${promptList(character,mode).length} всего, ${promptCount(character,mode)} включено с текстом"><i class="fa-solid ${modeIcon(character,mode)}" aria-hidden="true"></i><span>${escapeHtml(modeLabel(character,mode))}</span><b>${promptList(character,mode).length}</b></span>`).join('')}</div>`;
 }
+
 function tagButton(tag, action, attrs, active, suffix = '') {
     return `<button type="button" class="ccm-chip ${active?'ccm-chip-selected':''}" data-action="${action}" ${attrs} aria-pressed="${active}" style="--ccm-tag-color:${normalizeTagColor(tag.color)}"><i class="ccm-tag-dot" aria-hidden="true"></i><span class="ccm-chip-text">${escapeHtml(tag.name)}</span>${suffix}</button>`;
 }
 function libraryTagsHtml() {
-    const counts = new Map(settings.tags.map(t => [t.id,0]));
-    for (const c of settings.characters) for (const id of c.tagIds) if (counts.has(id)) counts.set(id,counts.get(id)+1);
-    if (libraryTag && !counts.has(libraryTag)) libraryTag = null;
-    const chips = settings.tags.map(t => tagButton(t,tagEditMode?'edit-tag':'filter-tag',`data-tag-id="${escapeHtml(t.id)}" title="${escapeHtml((tagEditMode?'Редактировать: ':'Фильтр: ')+t.name)}"`,libraryTag===t.id,`<b class="ccm-chip-count">${counts.get(t.id)}</b>${tagEditMode?'<i class="fa-solid fa-pencil" aria-hidden="true"></i>':''}`)).join('');
-    return `<section class="ccm-box ccm-tag-section"><div class="ccm-box-heading"><h3>Теги</h3>${helpButton('Теги библиотеки','Нажми на тег, чтобы отфильтровать библиотеку. Карандаш включает режим редактирования названий и цветов. Удаление тега не удаляет пресеты.')}<button class="menu_button ccm-icon-action" data-action="toggle-tag-edit" aria-label="Настроить теги" title="Настроить теги" aria-pressed="${tagEditMode}"><i class="fa-solid ${tagEditMode?'fa-check':'fa-pencil'}"></i></button></div><div class="ccm-chip-scroll"><button type="button" class="ccm-chip ccm-chip-all ${!libraryTag?'ccm-chip-selected':''}" data-action="filter-tag" data-tag-id="" aria-pressed="${!libraryTag}"><span class="ccm-chip-text">Все</span><b class="ccm-chip-count">${settings.characters.length}</b></button>${chips}<button type="button" class="ccm-chip ccm-chip-add" data-action="new-tag" title="Создать тег" aria-label="Создать тег"><i class="fa-solid fa-plus"></i></button></div></section>`;
+    const counts=new Map(settings.tags.map(t=>[t.id,0]));
+    for(const c of settings.characters)for(const id of c.tagIds)if(counts.has(id))counts.set(id,counts.get(id)+1);
+    if(libraryTag&&!counts.has(libraryTag))libraryTag=null;
+    const chips=settings.tags.map(t=>tagButton(t,tagEditMode?'edit-tag':'filter-tag',`data-tag-id="${escapeHtml(t.id)}" title="${escapeHtml((tagEditMode?'Редактировать: ':'Фильтр: ')+t.name)}"`,libraryTag===t.id,`<b class="ccm-chip-count">${counts.get(t.id)}</b>${tagEditMode?'<i class="fa-solid fa-pencil"></i>':''}`)).join('');
+    return `<section class="ccm-box ccm-tag-bar"><div class="ccm-chip-scroll ccm-wheel-strip" data-scroll-key="library-tags"><button type="button" class="ccm-chip ccm-chip-all ${!libraryTag?'ccm-chip-selected':''}" data-action="filter-tag" data-tag-id="" aria-pressed="${!libraryTag}"><span class="ccm-chip-text">Все</span><b class="ccm-chip-count">${settings.characters.length}</b></button>${chips}</div><button class="menu_button ccm-icon-action" data-action="toggle-tag-edit" title="Редактировать теги" aria-label="Редактировать теги" aria-pressed="${tagEditMode}"><i class="fa-solid ${tagEditMode?'fa-check':'fa-pencil'}"></i></button><button class="menu_button ccm-icon-action" data-action="new-tag" title="Создать тег" aria-label="Создать тег"><i class="fa-solid fa-plus"></i></button></section>`;
 }
+
 function characterTagEditorHtml(character) {
     const selected = characterTags(character);
     const assigned = selected.map(t=>tagButton(t,'toggle-character-tag',`data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}" title="Убрать тег ${escapeHtml(t.name)}"`,true,'<i class="fa-solid fa-xmark" aria-hidden="true"></i>')).join('');
     const unassigned = settings.tags.filter(t=>!character.tagIds.includes(t.id));
-    return `<div class="ccm-profile-tags">${assigned}<details class="ccm-tag-chooser"><summary class="ccm-chip ccm-chip-add" title="Добавить тег" aria-label="Добавить тег"><i class="fa-solid fa-plus"></i></summary><div class="ccm-tag-chooser-content"><strong>Добавить тег</strong><div class="ccm-chip-wrap">${unassigned.map(t=>tagButton(t,'toggle-character-tag',`data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}"`,false)).join('') || '<small>Все теги добавлены</small>'}</div><button class="menu_button ccm-compact-button" data-action="new-tag" data-character-id="${escapeHtml(character.id)}"><i class="fa-solid fa-plus"></i> Создать тег</button></div></details></div>`;
+    return `<div class="ccm-profile-tags"><div class="ccm-wheel-strip ccm-hero-tags" data-scroll-key="hero-tags">${assigned}</div><details class="ccm-tag-chooser"><summary class="ccm-chip ccm-chip-add" title="Добавить тег" aria-label="Добавить тег"><i class="fa-solid fa-plus"></i></summary><div class="ccm-tag-chooser-content"><strong>Добавить тег</strong><div class="ccm-chip-wrap">${unassigned.map(t=>tagButton(t,'toggle-character-tag',`data-tag-id="${escapeHtml(t.id)}" data-character-id="${escapeHtml(character.id)}"`,false)).join('') || '<small>Все теги добавлены</small>'}</div><button class="menu_button ccm-compact-button" data-action="new-tag" data-character-id="${escapeHtml(character.id)}"><i class="fa-solid fa-plus"></i> Создать тег</button></div></details></div>`;
 }
 function renderPresetList() {
     if (libraryTag && !settings.tags.some(t=>t.id===libraryTag)) libraryTag=null;
@@ -1173,7 +1232,7 @@ function renderPresetList() {
             <i class="fa-solid fa-chevron-right ccm-library-arrow" aria-hidden="true"></i>
         </button>`;
     }).join('');
-    return `<section class="ccm-library-heading"><div class="ccm-heading-line"><h2>Библиотека персонажей</h2>${helpButton('Библиотека персонажей','Пресеты доступны во всех чатах. Изменения применяются везде, где пресет прикреплён. Счётчики показывают общее количество промптов в каждом режиме.')}</div><div class="ccm-head-actions"><button class="menu_button menu_button_icon" data-action="import-profile"><i class="fa-solid fa-file-import"></i><span>Импорт</span></button><button class="menu_button menu_button_icon" data-action="add-character"><i class="fa-solid fa-plus"></i><span>Создать пресет</span></button><input id="ccm-profile-import-file" type="file" accept="application/json,.json" hidden></div></section>
+    return `<section class="ccm-library-heading"><div class="ccm-heading-line"><h2>Библиотека персонажей</h2>${helpButton('Библиотека персонажей','Пресеты доступны во всех чатах. Изменения применяются везде, где пресет прикреплён. Счётчики показывают общее количество промптов в каждом режиме.')}</div><div class="ccm-head-actions"><button class="menu_button menu_button_icon" data-action="import-profile"><i class="fa-solid fa-file-import"></i><span>Импорт</span></button><button class="menu_button menu_button_icon" data-action="add-character"><i class="fa-solid fa-plus"></i><span>Создать пресет</span></button><button class="menu_button ccm-icon-action" data-action="manage-global-modes" title="Глобальные режимы" aria-label="Глобальные режимы"><i class="fa-solid fa-layer-group"></i></button><input id="ccm-profile-import-file" type="file" accept="application/json,.json" hidden></div></section>
         ${libraryTagsHtml()}
         <label class="ccm-library-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input id="ccm-library-search" class="text_pole" type="search" aria-label="Поиск в библиотеке" placeholder="Поиск в библиотеке..." value="${escapeHtml(librarySearch)}"></label>
         <div class="ccm-stack ccm-library-list">${rows || (libraryTag?emptyHtml('Нет пресетов с этим тегом','Выбери другой тег или назначь этот тег персонажу.'):emptyHtml('Библиотека пуста','Создай персонажа и заполни хотя бы один режим.'))}</div><div id="ccm-library-no-results" ${visible.length && !visible.some(c=>(c.name+' '+c.alias+' '+characterTags(c).map(t=>t.name).join(' ')).toLocaleLowerCase().includes(librarySearch.trim().toLocaleLowerCase()))?'':'hidden'}>${emptyHtml('Ничего не найдено','Попробуй другое имя или тег.')}</div>`;
@@ -1194,8 +1253,9 @@ function promptRowHtml(prompt, scope) {
 }
 
 function renderCharacterEditor(character) {
-    const mode = MODES.includes(ui.editMode) ? ui.editMode : 'flirt';
-    const prompts = character.modes[mode];
+    const ids=availableModes(character);
+    const mode=ids.includes(ui.editMode)?ui.editMode:ids[0]; ui.editMode=mode;
+    const prompts=promptList(character,mode);
     const shown = prompts.slice(0, ui.promptOffset);
     const more = shown.length < prompts.length ? `<button class="menu_button ccm-wide" data-action="load-more-prompts" data-scope="character">Показать ещё ${Math.min(PROMPTS_MORE, prompts.length - shown.length)}</button>` : '';
     const cid = escapeHtml(character.id);
@@ -1203,18 +1263,18 @@ function renderCharacterEditor(character) {
     <section class="ccm-editor-toolbar"><button class="menu_button ccm-icon-action" data-action="back-presets" aria-label="Назад" title="Назад"><i class="fa-solid fa-arrow-left"></i></button><h2>Редактор пресета</h2><button class="menu_button ccm-icon-action" data-action="export-profile" data-character-id="${cid}" aria-label="Экспортировать профиль" title="Экспорт профиля"><i class="fa-solid fa-file-export"></i></button><button class="menu_button ccm-icon-action" data-action="delete-character" data-character-id="${cid}" aria-label="Удалить персонажа" title="Удалить персонажа"><i class="fa-solid fa-trash"></i></button></section>
     <section class="ccm-box ccm-profile-hero">
         <div class="ccm-hero-avatar">${avatarHtml(character,'ccm-avatar-large')}<button class="menu_button ccm-icon-action ccm-avatar-edit-button" data-action="open-preset-settings" title="Изменить аватар" aria-label="Изменить аватар"><i class="fa-solid fa-pencil"></i></button></div>
-        <div class="ccm-hero-info"><h2 id="ccm-hero-name">${escapeHtml(character.name)}</h2>${characterTagEditorHtml(character)}</div>
-    </section>
-    <details class="ccm-box ccm-preset-settings" id="ccm-preset-settings" data-character-id="${cid}" ${presetSettingsOpen===character.id?'open':''}>
-        <summary><i class="fa-solid fa-gear" aria-hidden="true"></i><strong>Настройки</strong><i class="fa-solid fa-chevron-down ccm-disclosure" aria-hidden="true"></i></summary>
+        <div class="ccm-hero-info"><div class="ccm-hero-title"><h2 id="ccm-hero-name">${escapeHtml(character.name)}</h2><button class="menu_button ccm-icon-action" data-action="rename-preset" aria-label="Переименовать пресет" title="Переименовать пресет"><i class="fa-solid fa-pencil"></i></button></div>${characterTagEditorHtml(character)}</div><button class="menu_button ccm-icon-action ccm-hero-gear" data-action="toggle-preset-settings" title="Настройки пресета" aria-label="Настройки пресета" aria-expanded="${presetSettingsOpen===character.id}"><i class="fa-solid fa-gear"></i></button>
+    <details class="ccm-preset-settings ccm-hero-settings" id="ccm-preset-settings" data-character-id="${cid}" ${presetSettingsOpen===character.id?'open':''}>
+        <summary hidden>Настройки</summary>
         <div class="ccm-settings-inner">
             <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-image" aria-hidden="true"></i><h3>Аватар пресета</h3>${helpButton('Аватар пресета','Изображение видно в библиотеке, выборе пресетов и текущем чате. Оно обрезается в квадрат до 128 пикселей. Внешняя ссылка должна разрешать загрузку изображения браузером.')}</div><div class="ccm-avatar-source-grid"><button class="menu_button ccm-compact-button" data-action="upload-avatar" data-character-id="${cid}"><i class="fa-solid fa-folder-open"></i><span>Из файла</span></button><button class="menu_button ccm-compact-button" data-action="paste-avatar" data-character-id="${cid}"><i class="fa-solid fa-clipboard"></i><span>Из буфера</span></button><button class="menu_button ccm-compact-button" data-action="link-avatar" data-character-id="${cid}"><i class="fa-solid fa-link"></i><span>По ссылке</span></button>${character.avatar?`<button class="menu_button ccm-icon-action" data-action="remove-avatar" data-character-id="${cid}" title="Убрать аватар" aria-label="Убрать аватар"><i class="fa-solid fa-trash"></i></button>`:''}</div><input id="ccm-avatar-file" data-character-id="${cid}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden></section>
             <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-id-card" aria-hidden="true"></i><h3>Основная информация</h3></div><label class="ccm-name-field" for="ccm-character-name"><small>Имя персонажа</small><input class="text_pole" id="ccm-character-name" maxlength="120" value="${escapeHtml(character.name)}"></label><div class="ccm-heading-line"><label for="ccm-character-alias">Алиас для модели</label>${helpButton('Алиас для модели','Уникальный идентификатор для смены режима. Латиница, цифры, дефис и подчёркивание. Создаётся автоматически.')}</div><input class="text_pole" id="ccm-character-alias" maxlength="40" value="${escapeHtml(character.alias)}"></section>
             <section class="ccm-settings-group"><div class="ccm-box-heading"><i class="fa-solid fa-sliders" aria-hidden="true"></i><h3>Настройки инжектов</h3></div>${limitField('ccm-character-limit', character.maxInjectsPerTurn)}</section>
         </div>
-    </details>
-    <section class="ccm-box ccm-modes-box"><div class="ccm-box-heading"><i class="fa-solid fa-layer-group" aria-hidden="true"></i><h3>Режимы поведения</h3>${helpButton('Режимы поведения','Выбери режим, затем нажми на строку промпта, чтобы изменить текст, название, силу и шанс срабатывания. Число показывает все промпты в режиме.')}</div><div class="ccm-mode-tabs">${MODES.map(item => `<button class="menu_button ccm-mode-tab ${item===mode?'active':''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${MODE_ICONS[item]}" aria-hidden="true"></i><span>${MODE_LABELS[item]}</span><b class="ccm-mode-count">${character.modes[item].length}</b></button>`).join('')}</div></section>
-    <section class="ccm-box ccm-prompts-box"><div class="ccm-box-heading"><i class="fa-solid fa-list" aria-hidden="true"></i><h3>Промпты режима: ${MODE_LABELS[mode]}</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack">${shown.map(prompt=>promptRowHtml(prompt,`character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${MODE_LABELS[mode]} пока пусто`,'Добавь конкретное поведение или правило для этого режима.')}</div>${more}<button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт</button></section>
+    </details></section>
+    <section class="ccm-box ccm-modes-box ccm-prompts-box ccm-mode-workspace"><div class="ccm-box-heading"><i class="fa-solid fa-layer-group"></i><h3>Режимы поведения</h3>${helpButton('Режимы поведения','Выбери режим, чтобы переключить список промптов. Шестерёнка меняет условия режима, плюс создаёт новый.')}<button class="menu_button ccm-icon-action" data-action="edit-mode-definition" data-mode="${mode}" title="Настроить выбранный режим" aria-label="Настроить выбранный режим"><i class="fa-solid fa-gear"></i></button><button class="menu_button ccm-icon-action" data-action="new-mode-definition" title="Создать режим" aria-label="Создать режим"><i class="fa-solid fa-plus"></i></button></div>
+    <div class="ccm-mode-tabs ccm-wheel-strip ccm-mode-strip" data-scroll-key="edit-modes">${ids.map(item=>`<button class="menu_button ccm-mode-tab ${item===mode?'active':''}" data-action="edit-mode" data-mode="${item}" aria-pressed="${item===mode}"><i class="fa-solid ${modeIcon(character,item)}"></i><span>${escapeHtml(modeLabel(character,item))}</span><b class="ccm-mode-count">${promptList(character,item).length}</b>${character.localModes?.[item]?'<i class="fa-solid fa-sliders ccm-local-mode" title="Индивидуальные настройки"></i>':''}</button>`).join('')}</div>
+    <div class="ccm-mode-content"><div class="ccm-box-heading"><h3>Промпты · ${escapeHtml(modeLabel(character,mode))}</h3><b class="ccm-mode-count">${prompts.length}</b></div><div class="ccm-stack ccm-mode-prompt-scroll" data-scroll-key="prompts-${mode}">${shown.map(prompt=>promptRowHtml(prompt,`character:${character.id}:${mode}`)).join('') || emptyHtml(`В ${modeLabel(character,mode)} пока пусто`,'Добавь конкретное поведение или правило для этого режима.')}${more}</div><button class="menu_button ccm-wide ccm-add-prompt-button" data-action="add-prompt"><i class="fa-solid fa-plus"></i> Добавить промпт</button></div></section>
     </div>`;
 }
 
@@ -1258,7 +1318,9 @@ function render() {
     const previousDisclosure = document.getElementById('ccm-preset-settings');
     if (previousDisclosure && ui.view === 'presets' && previousDisclosure.dataset.characterId === ui.editCharacterId) presetSettingsOpen = previousDisclosure.open ? ui.editCharacterId : null;
     const html = ui.view === 'presets' ? renderPresetsView() : ui.view === 'constructor' ? renderConstructorView() : renderChatView();
+    const savedScroll=new Map([...content.querySelectorAll('[data-scroll-key]')].map(e=>[e.dataset.scrollKey,e.classList.contains('ccm-mode-prompt-scroll')?e.scrollTop:e.scrollLeft]));
     content.innerHTML = html;
+    bindHorizontalStrips(content,savedScroll);
     const disclosure = document.getElementById('ccm-preset-settings');
     if (disclosure) { const id = ui.editCharacterId; disclosure.addEventListener('toggle', () => { if (disclosure.isConnected && ui.editCharacterId===id) presetSettingsOpen = disclosure.open ? id : null; }); }
     if (pickerOpen && ui.view === 'chat') document.getElementById('ccm-picker-search')?.focus();
@@ -1411,6 +1473,7 @@ function exportProfile(characterId) {
         version: 1,
         exportedAt: new Date().toISOString(),
         profile: clone(character),
+        modeDefinitions:Object.fromEntries(availableModes(character).map(id=>[id,modeDefinition(character,id)])),
         tags: clone(characterTags(character)),
     }, `${safeFilePart(character.name)}.character-chemistry.json`);
     notify(`Профиль «${character.name}» экспортирован`, 'success');
@@ -1440,7 +1503,8 @@ async function importProfile(file, attachKey = null) {
         character.id = uid('character');
         character.tagIds = mergeImportedTags(character.tagIds, envelope.tags, settings.tags);
         character.name = uniqueImportedName(character.name);
-        for (const mode of MODES) {
+        importModeDefinitions(character,envelope.modeDefinitions);
+        for (const mode of Object.keys(character.modes)) {
             character.modes[mode] = character.modes[mode].map(prompt => ({ ...prompt, id: uid('prompt') }));
         }
         character.alias = uniqueAlias(character.alias || character.name, settings.characters);
@@ -1656,6 +1720,121 @@ async function linkAvatar(character) {
         await saveAvatarSource(character,blob,owner);
     } catch(error) {notify(error instanceof TypeError?'Сайт не разрешает загрузку по ссылке. Сохрани картинку или вставь из буфера.':error.message||'Не удалось загрузить изображение','error');}
 }
+function importModeDefinitions(character, raw) {
+    const incoming=normalizeModeDefinitions(raw);
+    for(const [id,def] of Object.entries(incoming)){
+        if(character.localModes[id])continue;
+        const global=settings.modeDefinitions[id];
+        if(!global||JSON.stringify(global)!==JSON.stringify(def))character.localModes[id]=def;
+    }
+    // Preserve prompt lists from future or older standalone backups even if a definition is absent.
+    for(const id of Object.keys(character.modes))if(!modeDefinition(character,id))character.localModes[id]=normalizeModeDefinition(id,{name:id,auto:false});
+}
+function finishModeChange() {
+    commitSettings();
+    const chat=getChatState(false);
+    if(chat){
+        for(const a of chat.assignments)if(!availableMode(findCharacter(a.characterId),a.mode))setAssignmentMode(a,'off');
+        saveChatState();
+    }
+    clearInjectedPrompt();render();refreshChemistryIndicators();
+}
+async function editModeDefinition(character,id=null,forceGlobal=false) {
+    const owner=settings, existing=id?modeDefinition(character,id):null;
+    if(id&&!existing)return;
+    const global=()=>id?settings.modeDefinitions[id]:null;
+    const local=()=>id?character?.localModes?.[id]:null;
+    const blank={name:'',icon:'fa-star',condition:'',auto:true};
+    let scope=forceGlobal||!character?'global':'local';
+    const initial=existing||blank;
+    let drafts={local:{...(local()||initial)},global:{...(global()||initial)}};
+    let action='save', chosen=scope, resultDraft=null;
+    const dialogId=uid('ccm-mode-editor');
+    const html=`<div id="${dialogId}" class="ccm-prompt-editor ccm-mode-editor-dialog"><h3>${id?'Редактирование режима':'Новый режим поведения'}</h3>
+        ${character&&!forceGlobal?`<div class="ccm-mode-scope" role="group" aria-label="Область применения"><button type="button" class="menu_button active" data-scope-choice="local">Этот пресет</button><button type="button" class="menu_button" data-scope-choice="global">Все пресеты</button></div>`:'<small>Для всех пресетов</small>'}
+        <label>Название<input class="text_pole" data-mode-field="name" maxlength="48"></label>
+        <div><strong>Иконка</strong><div class="ccm-mode-icon-grid">${MODE_ICON_CHOICES.map(icon=>`<button type="button" class="menu_button" data-mode-icon="${icon}" title="${icon.slice(3)}" aria-label="${icon.slice(3)}"><i class="fa-solid ${icon}"></i></button>`).join('')}</div></div>
+        <label class="checkbox_label"><input type="checkbox" data-mode-field="auto"><span>Автоматическая активация</span></label>
+        <div data-condition-box><div class="ccm-heading-line"><strong>Условие активации</strong>${helpButton('Условие активации','Кратко опиши состояние или ситуацию, которой соответствует режим. Модель выбирает один подходящий режим; если ни один не подходит — Off.')}</div><textarea class="text_pole" data-mode-field="condition" rows="4" maxlength="4000" placeholder="Playful or romantic attraction."></textarea></div>
+        <div class="ccm-mode-editor-actions"><button type="button" class="menu_button" data-mode-reset>Восстановить настройки</button><button type="button" class="menu_button" data-mode-delete><i class="fa-solid fa-trash"></i> Удалить режим</button></div></div>`;
+    const popup=new Popup(html,POPUP_TYPE.CONFIRM,'',{leftAlign:true,allowVerticalScrolling:true,okButton:'Сохранить',cancelButton:'Отмена',
+        onOpen:()=>{
+            const root=document.getElementById(dialogId);if(!root)return;
+            const name=root.querySelector('[data-mode-field="name"]'),auto=root.querySelector('[data-mode-field="auto"]'),condition=root.querySelector('[data-mode-field="condition"]');
+            const reset=root.querySelector('[data-mode-reset]'),del=root.querySelector('[data-mode-delete]');
+            const read=()=>{Object.assign(drafts[scope],{name:name.value,auto:auto.checked,condition:condition.value});};
+            const paint=()=>{
+                const d=drafts[scope];name.value=d.name;auto.checked=d.auto;condition.value=d.condition;
+                root.querySelector('[data-condition-box]').hidden=!d.auto;
+                for(const b of root.querySelectorAll('[data-scope-choice]')){b.classList.toggle('active',b.dataset.scopeChoice===scope);b.setAttribute('aria-pressed',String(b.dataset.scopeChoice===scope));}
+                for(const b of root.querySelectorAll('[data-mode-icon]')){b.classList.toggle('active',b.dataset.modeIcon===d.icon);b.setAttribute('aria-pressed',String(b.dataset.modeIcon===d.icon));}
+                reset.hidden=!(id&&(scope==='local'?global():FACTORY_MODES[id]));
+                reset.textContent=scope==='local'?'Восстановить глобальные настройки':'Восстановить заводские настройки';
+                del.hidden=!(id&&!MODES.includes(id)&&(scope==='global'?global():local()&&!global()));
+            };
+            for(const b of root.querySelectorAll('[data-scope-choice]'))b.onclick=()=>{read();scope=b.dataset.scopeChoice;paint();};
+            for(const b of root.querySelectorAll('[data-mode-icon]'))b.onclick=()=>{read();drafts[scope].icon=b.dataset.modeIcon;paint();};
+            auto.onchange=()=>{read();paint();};
+            reset.onclick=()=>{action='reset';chosen=scope;resultDraft=null;popup.complete(1);};
+            del.onclick=()=>{action='delete';chosen=scope;resultDraft=null;popup.complete(1);};
+            root.ccmRead=read;paint();
+        },
+        onClosing:p=>{
+            if(p.result!==1||action!=='save')return true;
+            const root=document.getElementById(dialogId);root?.ccmRead?.();
+            chosen=scope;resultDraft={...drafts[scope],name:drafts[scope].name.trim(),condition:drafts[scope].condition.trim()};
+            if(!resultDraft.name||(resultDraft.auto&&!resultDraft.condition)){notify('Укажи название и условие автоматической активации','warning');return false;}
+            return true;
+        }
+    });
+    const result=await popup.show();
+    if((result!==1&&result!==true)||settings!==owner||(character&&!settings.characters.includes(character)))return;
+    if(action==='reset'){
+        if(chosen==='local'&&character&&global())delete character.localModes[id];
+        else if(chosen==='global'&&FACTORY_MODES[id])settings.modeDefinitions[id]={...FACTORY_MODES[id]};
+        else return;
+    }else if(action==='delete'){
+        const affected=chosen==='global'?settings.characters:character?[character]:[];
+        const count=affected.reduce((n,c)=>n+promptList(c,id).length,0);
+        const ok=await Popup.show.confirm('Удалить режим?',`Режим и ${count} его промпт(ов) будут удалены ${chosen==='global'?'из всех пресетов':'из этого пресета'}. Активные привязки вернутся в Off.`,{okButton:'Удалить',cancelButton:'Отмена'});
+        if(!ok||settings!==owner)return;
+        if(chosen==='global')delete settings.modeDefinitions[id];
+        for(const c of affected){delete c.localModes[id];delete c.modes[id];}
+        for(const state of Object.values(settings.chatStates||{}))for(const a of state.assignments||[])if(a.mode===id&&!availableMode(findCharacter(a.characterId),id)){a.mode='off';a.enabled=false;}
+    }else{
+        if(!resultDraft)return;
+        const modeId=id||newModeId(),def=normalizeModeDefinition(modeId,resultDraft);
+        if(chosen==='global'){
+            const wasLocal=character?.localModes?.[modeId]&&!settings.modeDefinitions[modeId];
+            settings.modeDefinitions[modeId]=def;
+            if(wasLocal)delete character.localModes[modeId];
+        } else if(character)character.localModes[modeId]=def;
+        else return;
+        if(character&&ui.editCharacterId===character.id)ui.editMode=modeId;
+    }
+    finishModeChange();
+}
+async function manageGlobalModes(){
+    const id=uid('ccm-global-modes');let selected='';
+    const html=`<div id="${id}" class="ccm-prompt-editor"><h3>Глобальные режимы</h3><small>Off — системный нейтральный режим.</small><div class="ccm-stack">${Object.values(settings.modeDefinitions).map(d=>`<button type="button" class="menu_button ccm-global-mode-row" data-global-mode="${d.id}"><i class="fa-solid ${d.icon}"></i><strong>${escapeHtml(d.name)}</strong><i class="fa-solid fa-pencil"></i></button>`).join('')}</div><button class="menu_button" data-global-mode="new"><i class="fa-solid fa-plus"></i> Создать режим</button></div>`;
+    const popup=new Popup(html,POPUP_TYPE.DISPLAY,'',{leftAlign:true,allowVerticalScrolling:true,onOpen:()=>{const root=document.getElementById(id);root?.addEventListener('click',e=>{const b=e.target.closest('[data-global-mode]');if(b){selected=b.dataset.globalMode;popup.complete(1);}});}});
+    await popup.show();if(selected)await editModeDefinition(null,selected==='new'?null:selected,true);
+}
+function bindHorizontalStrips(content, saved) {
+    for(const strip of content.querySelectorAll('.ccm-wheel-strip')){
+        const key=strip.dataset.scrollKey;
+        if(key&&saved.has(key))strip.scrollLeft=saved.get(key);
+        strip.addEventListener('wheel',event=>{
+            if(event.ctrlKey||Math.abs(event.deltaX)>Math.abs(event.deltaY)||strip.scrollWidth<=strip.clientWidth+1)return;
+            const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?strip.clientWidth:1);
+            if(!delta)return;
+            event.preventDefault();strip.scrollLeft+=delta;
+        },{passive:false});
+    }
+    const active=content.querySelector('.ccm-mode-strip .active');
+    if(active){const strip=active.parentElement;const a=active.getBoundingClientRect(),b=strip.getBoundingClientRect();if(a.left<b.left)strip.scrollLeft-=b.left-a.left;else if(a.right>b.right)strip.scrollLeft+=a.right-b.right;}
+    for(const list of content.querySelectorAll('.ccm-mode-prompt-scroll'))if(saved.has(list.dataset.scrollKey))list.scrollTop=saved.get(list.dataset.scrollKey);
+}
 function bindEvents() {
     $(document).off('.characterChemistryManager');
     $(globalThis).off('.characterChemistryManager');
@@ -1693,7 +1872,7 @@ function bindEvents() {
         commitSettings();
     });
     $(document).on('click.characterChemistryManager', '#ccm-extension-settings [data-action="reset-auto-prompt"]', function () {
-        settings.autoPrompt = DEFAULT_AUTO_PROMPT;
+        settings.autoPrompt = cleanAutoPrompt(DEFAULT_AUTO_PROMPT);
         $('#ccm-auto-prompt').val(settings.autoPrompt);
         commitSettings();
     });
@@ -1713,9 +1892,22 @@ function bindEvents() {
         const empty=document.getElementById('ccm-library-no-results');
         if(empty)empty.hidden=!cards.length||cards.some(c=>!c.hidden);
     });
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="toggle-preset-settings"]',function(){
+        const details=document.getElementById('ccm-preset-settings');if(!details)return;
+        details.open=!details.open;presetSettingsOpen=details.open?ui.editCharacterId:null;this.setAttribute('aria-expanded',String(details.open));
+    });
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="rename-preset"]',async function(){
+        const c=findCharacter(ui.editCharacterId),owner=settings;if(!c)return;
+        const value=await new Popup('Имя пресета',POPUP_TYPE.INPUT,c.name,{okButton:'Сохранить',cancelButton:'Отмена'}).show();
+        if(typeof value!=='string'||!value.trim()||settings!==owner||!settings.characters.includes(c))return;
+        c.name=value.trim().slice(0,120);commitSettings();render();
+    });
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="new-mode-definition"]',function(){void editModeDefinition(findCharacter(ui.editCharacterId));});
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="edit-mode-definition"]',function(){void editModeDefinition(findCharacter(ui.editCharacterId),this.dataset.mode);});
+    $(document).on('click.characterChemistryManager','#ccm-panel [data-action="manage-global-modes"]',function(){void manageGlobalModes();});
     $(document).on('click.characterChemistryManager','#ccm-panel [data-action="open-preset-settings"]',function(){
         const details=document.getElementById('ccm-preset-settings');
-        if(details){details.open=true;presetSettingsOpen=ui.editCharacterId;details.scrollIntoView({block:'nearest'});}
+        if(details){details.open=true;presetSettingsOpen=ui.editCharacterId;document.querySelector('.ccm-hero-gear')?.setAttribute('aria-expanded','true');details.scrollIntoView({block:'nearest'});}
     });
     $(document).on('click.characterChemistryManager','#ccm-panel [data-action="paste-avatar"]',function(){void pasteAvatar(findCharacter(this.dataset.characterId));});
     $(document).on('click.characterChemistryManager','#ccm-panel [data-action="link-avatar"]',function(){void linkAvatar(findCharacter(this.dataset.characterId));});
@@ -1817,6 +2009,7 @@ function bindEvents() {
         render();
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="edit-mode"]', function () {
+        if(!availableMode(findCharacter(ui.editCharacterId),this.dataset.mode))return;
         ui.editMode = this.dataset.mode;
         ui.promptOffset = PROMPTS_FIRST;
         render();
@@ -1829,7 +2022,8 @@ function bindEvents() {
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="add-prompt"]', async function () {
         const character = findCharacter(ui.editCharacterId);
         if (!character) return;
-        await createPrompt(character.modes[ui.editMode], { label: 'Новый промпт', text: '', chance: 70, strength: 5 });
+        if(!availableMode(character,ui.editMode)||ui.editMode==='off')return;
+        await createPrompt(character.modes[ui.editMode]??=([]), { label: 'Новый промпт', text: '', chance: 70, strength: 5 });
     });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="open-picker"]', function () { pickerOpen = true; render(); });
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="close-picker"]', function () { pickerOpen = false; render(); });
@@ -1893,7 +2087,7 @@ function bindEvents() {
     $(document).on('click.characterChemistryManager', '#ccm-panel [data-action="set-mode"]', function () {
         const chatState = getChatState(false);
         const assignment = chatState?.assignments.find(item => item.characterId === this.dataset.characterId);
-        if (!assignment) return;
+        if (!assignment || !availableMode(findCharacter(assignment.characterId),this.dataset.mode)) return;
         setAssignmentMode(assignment, this.dataset.mode);
         assignment.auto = false;
         saveChatState();
@@ -1984,7 +2178,7 @@ jQuery(async () => {
         if (event_types.MESSAGE_EDITED) eventSource.on(event_types.MESSAGE_EDITED, renderChemistryIndicator);
         recoverLatestChemistryMarker();
         recoverVisibleChemistryMarkers();
-        console.log('[Character Chemistry] v2.5.2 ready');
+        console.log('[Character Chemistry] v2.6.0 ready');
     } catch (error) {
         console.error('[Character Chemistry] Failed to initialize:', error);
         notify('Расширение не загрузилось. Подробности — в консоли.', 'error');
