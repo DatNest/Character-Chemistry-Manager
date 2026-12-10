@@ -432,7 +432,7 @@
 /* 2.5.1 — compact, accessible library and controls. */
 .ccm-panel { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size:14px; line-height:1.45; }
 .ccm-panel :is(button,input,textarea,select,small,b,strong,span,label), .ccm-prompt-editor :is(button,input,textarea,small,label), .ccm-help-dialog { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; letter-spacing:normal; }
-.ccm-panel .fa-solid, .ccm-prompt-editor .fa-solid { font-family:"Font Awesome 6 Free","Font Awesome 5 Free"; font-weight:900; }
+/* Font Awesome icons retain the native SillyTavern icon font. */
 .ccm-panel small { font-size:.86em; line-height:1.4; }
 .ccm-panel .menu_button { line-height:1.35; }
 .ccm-panel .ccm-brand { font-size:1.12em; }
@@ -481,3 +481,11 @@
 .ccm-mode-count { display:grid; place-items:center; min-width:24px; padding:2px 5px; border-radius:6px; background:color-mix(in srgb,currentColor 10%,transparent); font-size:.95em; line-height:1.3; font-variant-numeric:tabular-nums; }
 .ccm-prompt-open > strong,.ccm-prompt-open > small,.ccm-prompt-open > span { line-height:1.45; }
 @media(max-width:350px){.ccm-library-card > .ccm-mode-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.ccm-mode-tab.menu_button{grid-template-columns:minmax(0,1fr) auto;}.ccm-mode-tab > i{display:none;}}
+
+.ccm-panel .ccm-mode-tab > span,.ccm-panel .ccm-mode-count,.ccm-panel .ccm-mode-stat > b,.ccm-panel .ccm-mode-stat > span { font-family:system-ui,-apple-system,"Segoe UI",sans-serif !important; letter-spacing:normal !important; font-style:normal !important; }
+.ccm-panel .ccm-mode-count { position:static !important; transform:none !important; margin:0 !important; white-space:nowrap; }
+.ccm-panel .ccm-mode-tab > span { overflow-wrap:normal; }
+.ccm-prompt-editor .ccm-slider-head .ccm-help-button { flex:0 0 28px; }
+.ccm-prompt-editor .ccm-slider-head label { min-width:0; }
+.ccm-panel .ccm-mode-stat > span { font-size:12px; }
+.ccm-panel .ccm-mode-stat > b { font-size:17px; }
