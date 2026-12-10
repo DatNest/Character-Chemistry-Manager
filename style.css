@@ -624,3 +624,23 @@
 .ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button { box-sizing:border-box!important; display:grid!important; place-items:center; width:38px!important; min-width:38px!important; max-width:38px!important; height:34px!important; min-height:34px!important; max-height:34px!important; margin:0!important; padding:0!important; font-size:15px; }
 .ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button.active { outline:1px solid currentColor; outline-offset:-2px; }
 .ccm-mode-editor-dialog .ccm-mode-icon-grid .menu_button:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+
+/* 2.6.2 — compact prompt previews and read-only strength/chance meters */
+#ccm-panel .ccm-prompt-row { grid-template-columns:auto minmax(0,1fr) auto; gap:5px; align-items:center; min-width:0; }
+#ccm-panel .ccm-prompt-row > .menu_button.fa-fw { grid-column:auto; }
+#ccm-panel .ccm-prompt-summary { display:grid; gap:4px; min-width:0; padding:6px; border:1px solid var(--SmartThemeBorderColor,currentColor); border-radius:9px; background:color-mix(in srgb,currentColor 3%,transparent); }
+#ccm-panel .ccm-prompt-title, #ccm-panel .ccm-prompt-meters { appearance:none; border:0!important; background:none!important; color:inherit!important; box-shadow:none!important; margin:0!important; padding:0!important; min-width:0!important; width:100%!important; height:auto!important; min-height:0!important; cursor:pointer; font:inherit; }
+#ccm-panel .ccm-prompt-title { display:flex!important; align-items:center; gap:5px; text-align:left; }
+#ccm-panel .ccm-prompt-title strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:700 12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif!important; }
+#ccm-panel .ccm-prompt-title > i { flex:0 0 auto; font-size:10px; opacity:.65; }
+#ccm-panel .ccm-prompt-preview { display:block!important; min-width:0; width:100%; box-sizing:border-box; height:30px!important; min-height:30px!important; max-height:30px!important; padding:0 2px 0 0; overflow-y:auto!important; overflow-x:hidden!important; scrollbar-width:none!important; -ms-overflow-style:none; overscroll-behavior-y:contain; white-space:pre-wrap!important; overflow-wrap:anywhere!important; word-break:normal!important; text-overflow:clip!important; text-align:left; font:400 11px/15px system-ui,-apple-system,"Segoe UI",sans-serif!important; letter-spacing:normal!important; color:inherit; opacity:.88; touch-action:pan-y; }
+#ccm-panel .ccm-prompt-preview::-webkit-scrollbar { display:none!important; width:0!important; height:0!important; }
+#ccm-panel .ccm-prompt-preview:focus-visible,#ccm-panel .ccm-prompt-title:focus-visible,#ccm-panel .ccm-prompt-meters:focus-visible { outline:1px solid currentColor; outline-offset:2px; border-radius:4px; }
+#ccm-panel .ccm-prompt-meters { display:grid!important; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; align-items:center; }
+#ccm-panel .ccm-prompt-meter { position:relative; isolation:isolate; display:grid!important; place-items:center; min-width:0; height:20px; overflow:hidden; border:1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius:6px; background:color-mix(in srgb,currentColor 6%,transparent); }
+#ccm-panel .ccm-prompt-meter::before { content:""; position:absolute; inset:0 auto 0 0; z-index:-1; width:var(--ccm-meter-fill,0%); background:color-mix(in srgb,var(--ccm-meter-color,currentColor) 28%,transparent); border-radius:4px 0 0 4px; }
+#ccm-panel .ccm-meter-strength { --ccm-meter-color:var(--SmartThemeQuoteColor,currentColor); }
+#ccm-panel .ccm-meter-chance { --ccm-meter-color:var(--SmartThemeEmColor,currentColor); }
+#ccm-panel .ccm-meter-label { position:relative; display:block; font:500 10px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif!important; letter-spacing:normal!important; white-space:nowrap!important; text-align:center; font-variant-numeric:tabular-nums; color:inherit; }
+#ccm-panel .ccm-meter-label b { font:700 10px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif!important; font-variant-numeric:tabular-nums; }
+@media(max-width:340px){#ccm-panel .ccm-prompt-summary{padding:4px;gap:3px;}#ccm-panel .ccm-prompt-meters{gap:3px;}#ccm-panel .ccm-meter-label,#ccm-panel .ccm-meter-label b{font-size:9px!important;}}
